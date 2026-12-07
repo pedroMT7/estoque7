@@ -18,7 +18,7 @@ export const MOV = {
   ENTRADA: 'Entrada', SEPARACAO: 'Separação', ESTORNO_SEPARACAO: 'Estorno separação', DOCA: 'Enviado à doca', CONFERENCIA: 'Conferência',
   EXPEDICAO: 'Expedição', AJUSTE: 'Ajuste', VINCULO: 'Vínculo de sobra', TRANSFERENCIA: 'Transferência de rua',
 };
-export const PERFIS = { ADMIN: 'Administrador', ESTOQUE: 'Estoque', EXPEDICAO: 'Expedição', CONFERENCIA: 'Conferência', GESTAO: 'Gestão' };
+export const PERFIS = { ADMIN: 'Administrador', ESTOQUE: 'Estoque', EXPEDICAO: 'Expedição', CONFERENCIA: 'Conferência', GESTAO: 'Gestão', MOTORISTA: 'Motorista' };
 export function baixarCSV(nome, linhas, colunas) {
   const esc = (v) => { const s = v == null ? '' : String(v); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const cols = colunas || Object.keys(linhas[0] || {}).map((k) => [k, k]);

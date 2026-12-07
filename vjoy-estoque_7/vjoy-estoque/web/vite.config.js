@@ -28,13 +28,28 @@ export default defineConfig({
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api/, /^\/socket\.io/],
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,wasm}'],
+        // leitor de PDF e desenho do .prn (Zebrash, 7 MB): só nas telas de etiqueta e no PC da impressora; baixam quando precisar
+        globIgnores: ['**/node_modules/**/*', '**/pdf-*.js', '**/pdf.worker*', '**/zebrash*.wasm', '**/zpl-trabalhador*.js'],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        // ...mas, depois de usados uma vez (ex.: no PC da impressora), ficam guardados e funcionam sem internet
+        runtimeCaching: [{
+          urlPattern: /\/assets\/(zebrash-[\w-]+\.wasm|zpl-trabalhador-[\w-]+\.js|pdf[\w.-]*\.m?js)$/,
+          handler: 'CacheFirst',
+          options: { cacheName: 'vjoy-etiquetas', expiration: { maxEntries: 12 } },
+        }, {
+          // aviso de "estação desligada" mandado quando a tela da Estação de etiquetas fecha: o service worker entrega ele mesmo
+          // (sem isto o Chrome perde o pedido feito no fechamento da página)
+          urlPattern: /\/api\/estacao-etiquetas\/desligar$/,
+          handler: 'NetworkOnly',
+          method: 'POST',
+        }],
       },
     }),
   ],
   server: {
     host: true,
-    proxy: { '/api': 'http://localhost:3000', '/socket.io': { target: 'http://localhost:3000', ws: true } },
+    proxy: { '/api': process.env.API || 'http://localhost:3000', '/socket.io': { target: process.env.API || 'http://localhost:3000', ws: true } },
   },
   build: { chunkSizeWarningLimit: 1500 },
+  worker: { format: 'es' },
 });

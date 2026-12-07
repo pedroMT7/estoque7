@@ -17,6 +17,8 @@ export function conectar() {
   socket.on('connect', () => ouvintes.forEach((f) => f({ url: '*reconectou' })));
   return socket;
 }
+/** Ouve TODA mudança na hora, mesmo com a tela escondida (a estação de etiquetas imprime atrás de outras janelas) */
+export const aoMudarJa = (fn) => { ouvintes.add(fn); return () => ouvintes.delete(fn); };
 export const desconectar = () => { desligarLocal?.(); desligarLocal = null; socket?.disconnect(); socket = null; };
 export function useOnline() {
   const [on, setOn] = useState(!!globalThis.__vjoyLocal || !!socket?.connected);
@@ -28,13 +30,33 @@ export function useOnline() {
   }, []);
   return on;
 }
-/** Chama fn (com debounce) sempre que outro aparelho alterar dados. filtro: regex opcional sobre a URL */
-export function useAtualizacao(fn, filtro) {
+/**
+ * Chama fn sempre que algum aparelho alterar dados. filtro: regex opcional sobre a URL.
+ * Para gastar pouco tráfego (o plano grátis do servidor e do banco tem limite por mês):
+ * - a primeira mudança atualiza a tela em 0,3 s; durante bipagens seguidas, no máximo 1 atualização a cada `intervalo`;
+ * - tela escondida (outra aba, app minimizado, celular bloqueado) não atualiza: atualiza uma vez quando voltar a aparecer.
+ * As telas de bipar já se atualizam sozinhas depois de cada leitura feita nelas.
+ */
+export function useAtualizacao(fn, filtro, intervalo = 10000) {
   const ref = useRef(fn); ref.current = fn;
   useEffect(() => {
-    let t;
-    const h = (e) => { if (filtro && !filtro.test(e.url) && e.url !== '*reconectou') return; clearTimeout(t); t = setTimeout(() => ref.current(e), 300); };
+    let t = null, ultima = 0, pendente = false, evento = null;
+    const escondida = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const rodar = () => {
+      t = null;
+      if (escondida()) { pendente = true; return; }
+      pendente = false; ultima = Date.now(); ref.current(evento);
+    };
+    const h = (e) => {
+      if (filtro && !filtro.test(e.url) && e.url !== '*reconectou') return;
+      evento = e;
+      if (escondida()) { pendente = true; return; }
+      if (t) return; // já tem uma atualização marcada: esta mudança entra nela
+      t = setTimeout(rodar, Math.max(300, ultima + intervalo - Date.now()));
+    };
+    const aoMostrar = () => { if (!escondida() && pendente && !t) t = setTimeout(rodar, 300); };
     ouvintes.add(h);
-    return () => { ouvintes.delete(h); clearTimeout(t); };
-  }, [filtro]);
+    document.addEventListener('visibilitychange', aoMostrar);
+    return () => { ouvintes.delete(h); document.removeEventListener('visibilitychange', aoMostrar); clearTimeout(t); };
+  }, [filtro, intervalo]);
 }

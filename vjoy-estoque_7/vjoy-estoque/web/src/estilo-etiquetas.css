@@ -1,0 +1,172 @@
+/* Etiqueta da impressora térmica: configuração, prévia, avisos no Carregamento e a aba "Térmica" em Etiquetas */
+
+/* Etiquetas da térmica, exatamente como foram desenhadas no ZebraDesigner (.prn) */
+
+/* janela de configuração */
+.etq-config { display: grid; gap: 1rem; }
+/* .form label vira grade (rótulo em cima): aqui a caixa fica ao lado do texto */
+.form .etq-liga, .etq-liga { display: flex; gap: .8rem; align-items: flex-start; padding: .8rem 1rem; border: 2px solid var(--borda); border-radius: var(--raio, 12px); background: var(--superficie-2); cursor: pointer; font-weight: 400; color: var(--texto); }
+.form .etq-liga input[type=checkbox], .etq-liga input[type=checkbox] { width: 24px; height: 24px; min-height: 0; flex: none; margin: 2px 0 0; padding: 0; accent-color: var(--ok, #15803d); }
+.etq-liga > span { display: grid; gap: .15rem; }
+.etq-liga.ligada { border-color: var(--ok-borda); background: var(--ok-fundo); }
+.etq-config-grade { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+/* como a etiqueta sai: direto na Zebra (Browser Print) ou pelo navegador */
+.etq-modos { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .6rem; }
+.form .etq-modo, .etq-modo { display: flex; gap: .6rem; align-items: flex-start; padding: .7rem .85rem; border: 2px solid var(--borda); border-radius: var(--raio, 12px); background: var(--superficie); cursor: pointer; font-weight: 400; color: var(--texto); }
+.form .etq-modo input[type=radio], .etq-modo input[type=radio] { width: 20px; height: 20px; min-height: 0; flex: none; margin: 2px 0 0; padding: 0; }
+.etq-modo > span { display: grid; gap: .2rem; justify-items: start; }
+.etq-modo.escolhido { border-color: var(--primaria); background: var(--primaria-suave, var(--superficie-2)); }
+.etq-zebra { display: grid; gap: .45rem; padding: .6rem .8rem; border: 1px solid var(--borda); border-radius: 10px; background: var(--superficie-2); }
+.etq-medidas { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.etq-passos { border: 1px solid var(--borda); border-radius: var(--raio, 12px); padding: .7rem 1rem; background: var(--superficie-2); }
+.etq-passos summary { cursor: pointer; font-weight: 700; }
+.etq-passos ol { margin: .7rem 0 .5rem; padding-left: 1.3rem; display: grid; gap: .55rem; }
+.etq-atalho { display: flex; gap: .5rem; align-items: center; margin-top: .4rem; flex-wrap: wrap; }
+.etq-atalho code { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; font-size: .78rem; background: var(--superficie); border: 1px solid var(--borda); border-radius: 8px; padding: .45rem .6rem; }
+
+/* Carregamento: faixa "ligada", botão para ligar e aviso de produto sem etiqueta */
+.etq-faixa { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; font-size: .85rem; padding: .45rem .75rem; margin-bottom: .6rem;
+  border: 1px solid var(--ok-borda); background: var(--ok-fundo); border-radius: 10px; }
+.etq-faixa.erro { border-color: var(--erro-borda); background: var(--erro-fundo); }
+.op-etq-ligar { margin-top: .8rem; width: 100%; }
+/* faixa com os produtos que ficaram sem etiqueta (não trava a bipagem) */
+.etq-aviso { display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; padding: .55rem .75rem; margin-bottom: .6rem; border: 2px solid var(--alerta-borda); background: var(--alerta-fundo); border-radius: 10px; }
+.etq-aviso-titulo { font-size: .9rem; }
+.etq-aviso-item { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; padding-top: .35rem; border-top: 1px dashed var(--alerta-borda); }
+.etq-aviso-produto { min-width: 0; flex: 1 1 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.etq-aviso-botoes { display: flex; gap: .35rem; flex: none; }
+/* janela "Etiqueta de …" */
+.etq-sem { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; }
+.etq-sem-bloco { display: grid; grid-template-columns: minmax(0, 1fr); gap: .45rem; padding: .7rem .8rem; border: 1px solid var(--borda); border-radius: 10px; background: var(--superficie-2); }
+.etq-sem .linha-flex { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+/* width 0 + base: campo e lista (que mede pelo nome mais comprido) nunca empurram o botão para fora do quadro */
+.etq-sem .linha-flex > input, .etq-sem .linha-flex > select { flex: 1 1 220px; min-width: 0; width: 0; }
+
+/* aba Térmica */
+.etq-termica { display: grid; gap: 1rem; }
+.etq-este-pc { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; padding: .6rem .9rem; border: 1px solid var(--borda); border-radius: var(--raio, 12px); background: var(--superficie); }
+.etq-este-pc.ligada { border-color: var(--ok-borda); background: var(--ok-fundo); }
+.etq-import { margin: .2rem 0 .8rem; padding: .6rem .8rem; border-radius: 10px; background: var(--primaria-suave, var(--superficie-2)); border: 1px solid var(--primaria-borda, var(--borda)); display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; font-size: .9rem; }
+.etq-import .btn { justify-self: start; }
+.etq-pendentes { margin: .2rem 0 1rem; border: 1px solid var(--alerta-borda); background: var(--alerta-fundo); border-radius: 10px; padding: .55rem .8rem; }
+.etq-pendentes summary { cursor: pointer; }
+.etq-pend-lista { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .55rem; max-height: 220px; overflow: auto; }
+.etq-pend { display: inline-flex; gap: .35rem; align-items: center; text-align: left; border: 1px solid var(--borda); background: var(--superficie); color: var(--texto); border-radius: 8px; padding: .3rem .55rem; cursor: pointer; font: inherit; font-size: .85rem; }
+.etq-pend:hover { border-color: var(--primaria); }
+.etq-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; padding: .9rem; margin-bottom: 1rem; border: 1px solid var(--borda); border-radius: var(--raio, 12px); background: var(--superficie-2); }
+.etq-form-campos { display: grid; gap: .6rem; }
+.etq-form-linha { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: .6rem; }
+.etq-acoes { white-space: nowrap; text-align: right; }
+.etq-acoes .btn { margin-left: .25rem; }
+.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.btn-link { display: inline; white-space: normal; text-align: left; background: none; border: 0; color: var(--primaria); text-decoration: underline; cursor: pointer; padding: 0 .3rem; min-height: auto; font: inherit; }
+.etq-imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: .7rem; }
+.etq-img { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: .7rem; padding: .6rem; border: 1px solid var(--borda); border-radius: var(--raio, 12px); background: var(--superficie); }
+.etq-img.sem-produto { border-color: var(--alerta-borda); }
+.etq-mini { background: #fff; border: 1px solid var(--borda); border-radius: 6px; height: 72px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.etq-mini img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.etq-mini.grande { height: auto; min-height: 120px; padding: .5rem; }
+.etq-mini.grande img { max-height: 260px; }
+.etq-img-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; min-width: 0; align-content: start; }
+.etq-img-nome { font-weight: 700; font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.etq-img .linha-flex { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+.etq-img .linha-flex > input, .etq-img .linha-flex > select { flex: 1 1 100px; min-width: 0; width: 0; }
+.etq-img .dp-input { font-size: .9rem; min-height: 34px; padding: .3rem .5rem; }
+.etq-sugestoes { display: grid; gap: .3rem; }
+.etq-sugestao { display: block; text-align: left; border: 1px dashed var(--primaria-borda, var(--borda)); background: var(--primaria-suave, var(--superficie-2)); color: var(--texto);
+  border-radius: 8px; padding: .3rem .5rem; cursor: pointer; font: inherit; font-size: .8rem; line-height: 1.3; }
+.etq-sugestao:hover { border-style: solid; border-color: var(--primaria); }
+
+@media (max-width: 760px) {
+  .etq-config-grade, .etq-form, .etq-modos { grid-template-columns: 1fr; }
+  .etq-imgs { grid-template-columns: 1fr; }
+}
+/* Enviar o arquivo da etiqueta no aviso do Carregamento e a lista "Faltam etiquetas" (25/11/2026) */
+.etq-sem-enviar { background: var(--primaria-suave); border-color: var(--primaria-borda); }
+.etq-sem-como summary { cursor: pointer; font-weight: 600; }
+.etq-sem-como ol { margin: .4rem 0 0; padding-left: 1.2rem; display: grid; gap: .35rem; }
+.etq-falta { list-style: none; margin: 0; padding: 0; }
+.etq-falta-item { display: flex; gap: .8rem; align-items: center; justify-content: space-between; padding: .65rem 1.1rem; border-top: 1px solid var(--borda); flex-wrap: wrap; }
+.etq-falta-item:first-child { border-top: 0; }
+.etq-falta-txt { display: grid; gap: .1rem; min-width: 0; flex: 1 1 16rem; overflow-wrap: anywhere; }
+.etq-falta-mais { padding: .6rem 1.1rem .9rem; }
+.etq-falta-carregando { padding: .8rem 1.1rem; }
+/* Estação de etiquetas (25/11/2026: "estamos bipando no celular"): o computador da impressora imprime o que os celulares bipam */
+.etq-liga.etq-liga-estacao { cursor: default; }
+.est-status { border-width: 2px; }
+.est-status.ligada { border-color: var(--ok-borda); }
+.est-status > .est-luz { font-size: 1.05rem; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.est-pulso, .est-apagada { width: 14px; height: 14px; border-radius: 50%; flex: none; display: inline-block; }
+.est-pulso { background: var(--ok); box-shadow: 0 0 0 0 rgba(22, 163, 74, .55); animation: est-pulso 1.6s infinite; }
+.est-apagada { background: var(--borda-forte); }
+@keyframes est-pulso { 70% { box-shadow: 0 0 0 10px rgba(22, 163, 74, 0); } 100% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0); } }
+@media (prefers-reduced-motion: reduce) { .est-pulso { animation: none; } }
+.est-status .pequeno.muted { margin-top: .35rem; }
+.est-linha { display: flex; gap: .8rem 1rem; align-items: flex-end; flex-wrap: wrap; margin-top: .8rem; }
+.est-linha > .campo { flex: 1 1 16rem; margin: 0; }
+.est-botoes { flex: 1 1 20rem; }
+.est-ligar { min-height: 46px; font-size: 1rem; padding-inline: 1.2rem; }
+.est-dica { margin: .7rem 0 0; }
+.est-aviso { border: 1px solid var(--alerta-borda); background: var(--alerta-fundo); border-radius: 10px; padding: .6rem .8rem; margin: .7rem 0 0; font-size: .9rem; line-height: 1.5; }
+.est-tabela td { vertical-align: top; }
+.est-tabela .est-estado { white-space: nowrap; }
+.est-l-ok .est-estado { color: var(--ok); font-weight: 600; }
+.est-l-sem .est-estado { color: var(--alerta); font-weight: 600; }
+.est-l-erro { background: var(--erro-fundo); }
+.est-l-erro .est-estado { white-space: normal; }
+.est-l-imprimindo .est-estado { color: var(--muted); }
+@media (max-width: 760px) {
+  .est-linha { align-items: stretch; }
+  .est-botoes .btn { flex: 1 1 auto; }
+}
+/* Lista para imprimir por caminhão e "Imprimir tudo" (25/11/2026: "vai formando uma lista e imprime tudo de uma vez") */
+.est-modos { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .6rem; margin-top: .9rem; }
+.est-modos > .campo-rotulo { grid-column: 1 / -1; margin-bottom: -.2rem; }
+.est-modo { display: flex; gap: .6rem; align-items: flex-start; padding: .65rem .8rem; border: 2px solid var(--borda); border-radius: var(--raio, 12px); background: var(--superficie); cursor: pointer; }
+.est-modo input[type=radio] { width: 20px; height: 20px; min-height: 0; flex: none; margin: 2px 0 0; padding: 0; }
+.est-modo > span { display: grid; gap: .2rem; }
+.est-modo.escolhido { border-color: var(--primaria); background: var(--primaria-suave); }
+.est-carregando { padding: .9rem 1.1rem; }
+.est-caminhao { border-top: 1px solid var(--borda); }
+.est-caminhao:first-of-type { border-top: 0; }
+.est-caminhao-cab { display: flex; gap: .6rem 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: .75rem 1.1rem .5rem; }
+.est-caminhao-txt { display: grid; gap: .1rem; min-width: 0; flex: 1 1 18rem; overflow-wrap: anywhere; }
+.est-caminhao .tabela-rolagem { border-radius: 0; box-shadow: none; }
+.est-sem-etq { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.est-l-sem td { background: var(--alerta-fundo); }
+.est-imprimir-tudo { min-height: 44px; }
+@media (max-width: 760px) {
+  .est-modos { grid-template-columns: 1fr; }
+}
+/* Etiquetas do caminhão no Carregamento: quantas faltam e "Imprimir agora" (pede à Estação ou imprime aqui) */
+.etq-caminhao { display: grid; gap: .35rem; font-size: .9rem; line-height: 1.45; padding: .55rem .75rem; margin-bottom: .6rem;
+  border: 1px solid var(--ok-borda); border-radius: 10px; background: var(--ok-fundo); }
+.etq-caminhao.desligada { border-color: var(--alerta-borda); background: var(--alerta-fundo); }
+.etq-caminhao-linha { display: flex; gap: .5rem .8rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.etq-caminhao-para { font-size: 1.05rem; }
+.etq-imprimir-agora { min-height: 40px; }
+/* Guardar sozinho as etiquetas impressas pelo ZebraDesigner numa pasta (25/11/2026) */
+.gz { display: grid; gap: .6rem; }
+.gz-vigiando { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .55rem .75rem; border: 1px solid var(--ok-borda); background: var(--ok-fundo); border-radius: 10px; }
+.gz-vigiando > span:nth-child(2) { flex: 1 1 16rem; }
+.gz-antigos { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.gz-lista { display: grid; gap: .5rem; }
+.gz-item { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: .7rem; padding: .55rem; border: 1px solid var(--borda); border-radius: var(--raio, 12px); background: var(--superficie); }
+.gz-item.sem-produto { border-color: var(--alerta-borda); background: var(--alerta-fundo); }
+.gz-item.erro { border-color: var(--erro-borda); }
+.gz-info { display: grid; gap: .3rem; min-width: 0; align-content: start; }
+.gz-escolher { display: grid; gap: .3rem; }
+.gz-passos code { background: var(--superficie-2); padding: 0 .25rem; border-radius: 4px; }
+.est-guardar { padding: .8rem 1.1rem; }
+.est-guardar > summary { cursor: pointer; }
+.est-guardar[open] > summary { margin-bottom: .7rem; }
+@media (max-width: 760px) {
+  .etq-caminhao-linha .btn { flex: 1 1 100%; }
+  .gz-item { grid-template-columns: 1fr; }
+}
+/* Etiqueta nova troca a anterior do mesmo produto (26/11/2026): a substituída fica guardada, no fim da lista */
+.etq-img.substituida { opacity: .72; border-style: dashed; }
+.etq-img.substituida:hover, .etq-img.substituida:focus-within { opacity: 1; }
+.etq-substituida { line-height: 1.5; }
+.gz-trocou, .etq-trocas { border: 1px solid var(--alerta-borda); background: var(--alerta-fundo); border-radius: 8px; padding: .35rem .55rem; margin-top: .3rem; line-height: 1.5; }
+.etq-trocas ul { margin: .3rem 0 0; padding-left: 1.1rem; display: grid; gap: .2rem; }

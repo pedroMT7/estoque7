@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import Scanner from '../components/Scanner.jsx';
-import { Resultado, Badge, Carregando, ErroBox, Progresso, useCarregar, useDialog, useToast, Vazio } from '../components/ui.jsx';
+import { Resultado, Badge, Carregando, ErroBox, Progresso, useCarregar, useDialog, useToast, Vazio, Cabecalho, Ajuda } from '../components/ui.jsx';
 import { get, post, qs } from '../api.js';
 import { feedback } from '../feedback.js';
 import { tratarCodigoDesconhecido, dicaSemPermissao } from '../components/codigoDesconhecido.js';
@@ -9,18 +9,23 @@ import { useAuth } from '../auth.jsx';
 import { useAtualizacao } from '../realtime.js';
 import { fmtDia } from '../util.js';
 
-export function ListaPedidosEtapa({ etapa, titulo, acao, onAcao, extra }) {
+/** Lista de pedidos de uma etapa. Com "embutida", não desenha página nem cabeçalho (quem chama desenha). */
+export function ListaPedidosEtapa({ etapa, titulo, acao, onAcao, extra, icone, descricao, ajuda, vazio, embutida }) {
   const [busca, setBusca] = useState('');
   const { dados, carregando, erro, recarregar } = useCarregar(() => get('/pedidos' + qs({ etapa, busca })), [etapa, busca]);
   useAtualizacao(() => recarregar(true));
-  return (
-    <div className="pagina">
-      <div className="pagina-cabeca"><h1>{titulo}</h1></div>
-      <input className="busca" placeholder="Buscar pedido, cliente ou produto…" value={busca} onChange={(e) => setBusca(e.target.value)} />
+  const corpo = (
+    <>
+      <div className="op-busca">
+        <input className="busca" placeholder="🔍 Buscar pedido, cliente ou produto…" value={busca} onChange={(e) => setBusca(e.target.value)} aria-label="Buscar pedido" />
+        {dados && <span className="muted pequeno">{dados.length} pedido{dados.length === 1 ? '' : 's'}</span>}
+      </div>
       <ErroBox erro={erro} />
       {carregando && !dados ? <Carregando /> : (
         <div className="lista-cartoes">
-          {dados?.length === 0 && <Vazio>Nenhum pedido nesta etapa.</Vazio>}
+          {dados?.length === 0 && (busca
+            ? <Vazio icone="🔍" titulo="Nada encontrado">Nenhum pedido nesta etapa com “{busca}”. Confira o número ou limpe a busca.</Vazio>
+            : <Vazio icone={vazio?.icone || icone || '📋'} titulo={vazio?.titulo || 'Nenhum pedido nesta etapa'} acao={vazio?.acao}>{vazio?.texto || 'Quando houver pedidos para esta etapa, eles aparecem aqui.'}</Vazio>)}
           {dados?.map((p) => (
             <div key={p.id} className="pedido-cartao">
               <div className="pedido-cartao-topo">
@@ -39,6 +44,14 @@ export function ListaPedidosEtapa({ etapa, titulo, acao, onAcao, extra }) {
           ))}
         </div>
       )}
+    </>
+  );
+  if (embutida) return corpo;
+  return (
+    <div className="pagina">
+      <Cabecalho icone={icone} titulo={titulo} descricao={descricao} />
+      {ajuda}
+      {corpo}
     </div>
   );
 }
@@ -47,10 +60,19 @@ export function SeparacaoLista() {
   const nav = useNavigate();
   const toast = useToast();
   return (
-    <ListaPedidosEtapa etapa="separacao" titulo="Separação" acao={(p) => (p.separacao_aberta ? 'Continuar separação' : 'Separar pedido')}
+    <ListaPedidosEtapa etapa="separacao" titulo="Separação" icone="🧺"
+      descricao="Escolha um pedido e bipe cada produto que você tirar das ruas."
+      ajuda={<Ajuda id="separacao" passos={[
+        'Escolha o pedido abaixo e toque em “Separar pedido”.',
+        'Vá até a rua indicada e bipe cada produto que retirar.',
+        'Toque em “Enviar para a doca” — a doca é a área de expedição, onde o pedido espera a conferência.',
+        'Depois, na tela Conferência, o pedido é conferido e expedido.',
+      ]}>Faz parte do <b>fluxo por etapas</b>: separar das ruas → levar para a doca → conferir → expedir.</Ajuda>}
+      vazio={{ icone: '🧺', titulo: 'Nenhum pedido para separar', texto: 'Pedidos aparecem aqui quando os produtos já entraram no estoque. Veja em Pedidos em que etapa está cada um.', acao: <Link to="/pedidos" className="btn btn-leve">Ver pedidos</Link> }}
+      acao={(p) => (p.separacao_aberta ? 'Continuar separação' : 'Separar pedido')}
       extra={(p) => (
         <div className="linha-prog">
-          <span className="pequeno">Em estoque p/ separar: <b>{p.em_estoque}</b> · Recebido {p.recebido}/{p.pedida}</span>
+          <span className="pequeno">Pronto para separar: <b>{p.em_estoque}</b> un. · Recebido {p.recebido} de {p.pedida}</span>
           <Progresso feito={p.recebido} total={p.pedida} />
         </div>
       )}
@@ -120,14 +142,21 @@ export function SeparacaoTela() {
 
   return (
     <div className="pagina pagina-op">
-      <div className="op-cabeca">
-        <div>
-          <div className="muted pequeno">SEPARAÇÃO</div>
-          <h1 className="op-titulo">Pedido {s.pedido}</h1>
-        </div>
-        <div className="contador"><b>{feito}</b>/{total}</div>
+      <div className="op-topo">
+        <Link to="/separacao" className="cab-voltar op-voltar">← Separação</Link>
+        <div className="op-cab-chips"><span className="chip azul">🧺 Separação</span>{!aberta && <span className="chip">Encerrada</span>}</div>
+      </div>
+      <div className="op-cabeca op-cab-caminhao">
+        <h1 className="op-titulo">Pedido {s.pedido}</h1>
+        <div className="contador op-contador" title="unidades separadas"><b>{feito}</b><small>de {total}</small></div>
       </div>
       <Progresso feito={feito} total={total} />
+      {aberta && <Ajuda id="separacao-tela" titulo="Como separar" passos={[
+        'Vá até a rua indicada em cada bloco abaixo.',
+        'Bipe cada produto que retirar da rua.',
+        'Errou? “↩︎” devolve 1 unidade para a rua.',
+        'No fim, “Enviar para a doca” (área de expedição) — lá o pedido é conferido.',
+      ]} />}
       {aberta ? <Scanner titulo="BIPAR PRODUTO RETIRADO" onLeitura={onLeitura} /> : <div className="erro-box">Separação encerrada ({s.status}).</div>}
       <Resultado r={res} />
 
@@ -137,7 +166,7 @@ export function SeparacaoTela() {
           <div key={k} className="bloco-rua">
             <div className="bloco-rua-cabeca"><span className="rua-tag">📍 {rua}</span><span>{cli}</span></div>
             <div className="tabela-rolagem sem-borda"><table className="tabela tabela-op">
-              <thead><tr><th>Código</th><th className="num">Pedido</th><th className="num">Feito</th><th className="num">Na rua</th><th></th></tr></thead>
+              <thead><tr><th>Produto</th><th className="num">Pedido</th><th className="num"><span className="so-desk">Separado</span><span className="so-mob">Sep.</span></th><th className="num"><span className="so-desk">Ainda na rua</span><span className="so-mob">Na rua</span></th><th><span className="sr-op">Devolver</span></th></tr></thead>
               <tbody>
                 {itens.map((i) => {
                   const f = i.separado + i.na_doca + i.conferido + i.expedido;
@@ -161,10 +190,12 @@ export function SeparacaoTela() {
       {aberta && (
         <div className="barra-acao">
           <button className="btn btn-sucesso btn-bloco btn-g" disabled={!separadosAgora} onClick={() => enviarDoca(false)}>🚚 ENVIAR {separadosAgora} UN. PARA A DOCA</button>
+          <div className="muted pequeno op-barra-dica">{separadosAgora ? 'A doca é a área de expedição: lá o pedido é conferido antes de sair.' : 'Bipe os produtos retirados para poder enviar à doca.'}</div>
         </div>
       )}
       <details className="historico">
-        <summary>Últimas leituras</summary>
+        <summary>🕘 Últimas leituras</summary>
+        {!s.leituras.length && <div className="hist-linha muted">Nenhuma leitura ainda.</div>}
         {s.leituras.map((l) => <div key={l.id} className={'hist-linha ' + l.nivel.toLowerCase()}>{l.nivel === 'SUCESSO' ? '✓' : '❌'} {l.codigo_lido} — {l.mensagem}</div>)}
       </details>
     </div>

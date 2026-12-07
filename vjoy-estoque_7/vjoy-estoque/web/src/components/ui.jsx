@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { STATUS } from '../util.js';
 import { get, post } from '../api.js';
 import { ehFimDeLeitura, ehCaractere, veioDeLeitor, preferencia, FIM_MS, ehCampoTexto } from '../leitor.js';
@@ -213,7 +214,82 @@ export function ToastProvider({ children }) {
 export const useToast = () => useContext(ToastCtx);
 
 export const Carregando = ({ texto = 'Carregando…' }) => <div className="carregando"><span className="spinner" /> {texto}</div>;
-export const Vazio = ({ children }) => <div className="vazio">{children}</div>;
+/** Mensagem de "nada aqui": diz o que é e o que fazer. Uso simples: <Vazio>texto</Vazio> */
+export function Vazio({ children, icone, titulo, acao }) {
+  if (!icone && !titulo) return <div className="vazio">{children}</div>;
+  return (
+    <div className="vazio vazio-rico">
+      {icone && <div className="vazio-icone" aria-hidden>{icone}</div>}
+      {titulo && <div className="vazio-titulo">{titulo}</div>}
+      {children && <div className="vazio-texto">{children}</div>}
+      {acao && <div className="vazio-acao">{acao}</div>}
+    </div>
+  );
+}
+
+/** Cabeçalho de página: ícone, título, uma frase explicando a tela e os botões de ação */
+export function Cabecalho({ icone, titulo, descricao, acoes, voltar }) {
+  return (
+    <div className="cabecalho">
+      {icone && <div className="cab-icone" aria-hidden>{icone}</div>}
+      <div className="cab-texto">
+        {voltar && <Link to={voltar.para} className="cab-voltar">← {voltar.texto || 'Voltar'}</Link>}
+        <h1>{titulo}</h1>
+        {descricao && <p>{descricao}</p>}
+      </div>
+      {acoes && <div className="cab-acoes">{acoes}</div>}
+    </div>
+  );
+}
+
+/** Caixa "Como funciona" (abre/fecha; lembra a escolha no aparelho) */
+export function Ajuda({ id, titulo = 'Como funciona', passos = [], children, abertaPadrao = false }) {
+  const chave = 'vjoy_ajuda_' + id;
+  const [aberta, setAberta] = useState(() => { try { const v = localStorage.getItem(chave); return v === null ? abertaPadrao : v === '1'; } catch { return abertaPadrao; } });
+  return (
+    <details className="ajuda" open={aberta} onToggle={(e) => { const v = e.currentTarget.open; setAberta(v); try { localStorage.setItem(chave, v ? '1' : '0'); } catch {} }}>
+      <summary>💡 {titulo}</summary>
+      <div className="ajuda-corpo">
+        {passos.length > 0 && <ol className="ajuda-passos">{passos.map((p, i) => <li key={i}><span>{p}</span></li>)}</ol>}
+        {children && <div className="ajuda-nota">{children}</div>}
+      </div>
+    </details>
+  );
+}
+
+/** Campo de formulário/filtro com nome em cima */
+export const Campo = ({ rotulo, dica, children, className = '' }) => (
+  <label className={'campo ' + className}>
+    <span className="campo-rotulo">{rotulo}</span>
+    {children}
+    {dica && <span className="campo-dica">{dica}</span>}
+  </label>
+);
+
+/** Número em destaque (KPI). Com "para" vira um link. */
+export function Kpi({ icone, rotulo, valor, dica, tom = '', para }) {
+  const corpo = <>
+    <span className="kpi2-rotulo">{icone && <span aria-hidden>{icone}</span>}{rotulo}</span>
+    <span className="kpi2-valor">{valor ?? '…'}</span>
+    {dica && <span className="kpi2-dica">{dica}</span>}
+  </>;
+  return para ? <Link to={para} className={'kpi2 tom-' + tom}>{corpo}</Link> : <div className={'kpi2 tom-' + tom}>{corpo}</div>;
+}
+
+/** Cartão com título e descrição */
+export function Cartao({ titulo, descricao, acoes, children, className = '', semPadding }) {
+  return (
+    <section className={'cartao ' + (semPadding ? 'sem-padding ' : '') + className}>
+      {(titulo || acoes) && (
+        <div className="cartao-cabeca">
+          <div>{titulo && <h2 className="cartao-titulo">{titulo}</h2>}{descricao && <p className="cartao-desc">{descricao}</p>}</div>
+          {acoes && <div className="linha-botoes">{acoes}</div>}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
 export const ErroBox = ({ erro }) => erro ? <div className="erro-box">❌ {erro.message || String(erro)}</div> : null;
 
 export function Progresso({ feito, total }) {

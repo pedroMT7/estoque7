@@ -19,8 +19,11 @@ export const filaDo = (carregamentoId) => lerFila().filter((x) => x.carregamento
 
 // carregamento sem confirmação: peça sem entrada no estoque e acima do pedido do mês são aceitas (e ficam registradas como alerta)
 export const ACEITAR_CARREGAMENTO = ['SEM_ESTOQUE', 'ACIMA_PEDIDO'];
-export function guardarLeitura({ carregamento_id, codigo, quantidade, produto, produto_codigo }) {
-  const item = { chave: novaChave(), base: baseAtual(), carregamento_id: +carregamento_id, codigo, quantidade, produto: produto || null, produto_codigo: produto_codigo || null, lido_em: new Date().toISOString(), estado: 'PENDENTE', confirmar: ACEITAR_CARREGAMENTO };
+// caminhão com pedidos: produto fora do pedido ou acima dele só entra com a senha de liberação (nunca aceito sozinho)
+export const PRECISA_SENHA = ['FORA_DO_PEDIDO', 'ACIMA_DO_PEDIDO'];
+export function guardarLeitura({ carregamento_id, codigo, quantidade, produto, produto_codigo, confirmar, senha_liberacao }) {
+  const item = { chave: novaChave(), base: baseAtual(), carregamento_id: +carregamento_id, codigo, quantidade, produto: produto || null, produto_codigo: produto_codigo || null, lido_em: new Date().toISOString(), estado: 'PENDENTE',
+    confirmar: confirmar || ACEITAR_CARREGAMENTO, ...(senha_liberacao ? { senha_liberacao } : {}) };
   if (!salvarFila([...lerFila(), item])) throw new Error('Memória do aparelho cheia: não foi possível guardar a leitura.');
   return item;
 }
@@ -37,13 +40,16 @@ export function sincronizar() {
       if (item.base && item.base !== baseAtual()) { descartarLeitura(item.chave); continue; } // leitura de uma base que foi zerada
       if (item.estado !== 'PENDENTE') continue;
       try {
-        await post(`/carregamentos/${item.carregamento_id}/bipar`, { codigo: item.codigo, quantidade: item.quantidade, confirmar: item.confirmar?.length ? item.confirmar : ACEITAR_CARREGAMENTO, produto_codigo: item.produto_codigo || undefined, chave: item.chave, lido_em: item.lido_em });
+        await post(`/carregamentos/${item.carregamento_id}/bipar`, { codigo: item.codigo, quantidade: item.quantidade, confirmar: item.confirmar?.length ? item.confirmar : ACEITAR_CARREGAMENTO, produto_codigo: item.produto_codigo || undefined,
+          senha_liberacao: item.senha_liberacao || undefined, chave: item.chave, lido_em: item.lido_em });
         descartarLeitura(item.chave);
         enviadas++;
       } catch (e) {
         if (semConexao(e) || e.status === 401) break; // ainda sem internet (ou precisa entrar de novo): tenta depois
         // o servidor respondeu mas precisa de decisão do operador (sem estoque, acima do pedido, código desconhecido...)
-        alterarLeitura(item.chave, { estado: e.codigo === 'CONFIRMAR' ? 'CONFIRMAR' : 'ERRO', tipo: e.dados?.tipo || e.codigo || null, mensagem: e.message });
+        // fora do pedido / acima dele / senha errada: espera alguém digitar a senha (a senha guardada sai do aparelho)
+        const liberar = ['LIBERAR', 'SENHA_ERRADA', 'MUITAS_TENTATIVAS'].includes(e.codigo);
+        alterarLeitura(item.chave, { estado: e.codigo === 'CONFIRMAR' || liberar ? 'CONFIRMAR' : 'ERRO', tipo: e.dados?.tipo || e.codigo || null, precisaSenha: liberar, senha_liberacao: undefined, mensagem: e.message });
       }
     }
     return enviadas;

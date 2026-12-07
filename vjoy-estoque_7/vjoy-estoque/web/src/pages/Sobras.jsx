@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { get, post } from '../api.js';
-import { Carregando, ErroBox, Modal, useCarregar, useToast } from '../components/ui.jsx';
+import { Ajuda, Cabecalho, Carregando, ErroBox, Kpi, Modal, Vazio, useCarregar, useToast } from '../components/ui.jsx';
 import { useAtualizacao } from '../realtime.js';
 import { useAuth } from '../auth.jsx';
 import { baixarCSV, fmtData } from '../util.js';
@@ -9,38 +9,53 @@ import { baixarCSV, fmtData } from '../util.js';
 export default function Sobras() {
   const { pode } = useAuth();
   const { dados, carregando, erro, recarregar } = useCarregar(() => get('/sobras'), []);
-  useAtualizacao(() => recarregar(true));
+  useAtualizacao(() => recarregar(true), undefined, 30000); // lista grande: no máximo a cada 30 s durante bipagens
   const [vinc, setVinc] = useState(null);
   const [aj, setAj] = useState(null);
   const total = dados?.reduce((s, r) => s + r.saldo, 0) || 0;
+  const n = (x) => Number(x || 0).toLocaleString('pt-BR');
+  const semPedido = (dados || []).filter((r) => !r.pedido).reduce((s, r) => s + r.saldo, 0);
+  const canceladas = (dados || []).filter((r) => r.cancelado).reduce((s, r) => s + r.saldo, 0);
+  const nClientes = new Set((dados || []).map((r) => r.cliente)).size;
   return (
-    <div className="pagina">
-      <div className="pagina-cabeca">
-        <h1>Sobras / Excedentes</h1>
-        <button className="btn btn-leve" disabled={!dados?.length} onClick={() => baixarCSV('sobras.csv', dados, [['cliente', 'Cliente'], ['rua', 'Rua'], ['pedido', 'Pedido'], ['item', 'Item'], ['codigo', 'Produto'], ['entrou', 'Entrada'], ['saiu', 'Saída'], ['saldo', 'Saldo']])}>⬇ CSV</button>
-      </div>
-      <p className="muted">Unidades que continuam fisicamente no estoque sem necessidade: o item do pedido já foi todo expedido, o pedido foi cancelado ou a entrada não tinha pedido. Podem ser vinculadas a um pedido futuro ou ajustadas.</p>
+    <div className="pagina ac-pagina">
+      <Cabecalho icone="⚠️" titulo="Sobras e excedentes"
+        descricao="Peças que estão no depósito mas nenhum pedido precisa. Use-as num pedido que está faltando ou corrija a quantidade."
+        acoes={<button className="btn btn-leve" disabled={!dados?.length} onClick={() => baixarCSV('sobras.csv', dados, [['cliente', 'Cliente'], ['rua', 'Rua'], ['pedido', 'Pedido'], ['item', 'Item'], ['codigo', 'Produto'], ['entrou', 'Entrada'], ['saiu', 'Saída'], ['saldo', 'Saldo']])}>⬇ Baixar planilha</button>} />
+      <Ajuda id="sobras" titulo="Por que uma peça vira sobra?" passos={[
+        'O pedido dela já saiu por completo, mas sobrou peça no depósito.',
+        'O pedido foi cancelado depois que a peça chegou.',
+        'A peça entrou sem nenhum pedido (estoque livre).',
+      ]}>“Usar em pedido” passa a sobra para um pedido que ainda precisa desse produto. “Ajustar” corrige a quantidade depois de uma contagem física.</Ajuda>
       <ErroBox erro={erro} />
-      {dados && (total ? <div className="resultado alerta compacto"><div className="resultado-titulo">⚠️ {total} UNIDADE(S) SOBRANDO em {dados.length} saldo(s)</div></div> : <div className="resultado ok compacto"><div className="resultado-titulo">✓ Nenhuma sobra no estoque</div></div>)}
-      {carregando && !dados ? <Carregando /> : (
+      {dados && (
+        <div className="kpis2">
+          <Kpi icone="⚠️" rotulo="Peças sobrando" valor={n(total)} dica={`em ${n(dados.length)} produto(s)/local(is)`} tom={total ? 'vermelho' : 'verde'} />
+          <Kpi icone="📦" rotulo="Sem pedido" valor={n(semPedido)} dica="entraram sem pedido (livres)" tom="amarelo" />
+          <Kpi icone="🚫" rotulo="De pedido cancelado" valor={n(canceladas)} dica="o pedido foi cancelado" tom="laranja" />
+          <Kpi icone="👥" rotulo="Clientes" valor={n(nClientes)} dica="com alguma sobra" tom="azul" />
+        </div>
+      )}
+      {carregando && !dados ? <Carregando /> : !dados?.length ? (
+        <Vazio icone="🎯" titulo="Nenhuma sobra no estoque">Todas as peças do depósito têm um pedido esperando por elas.</Vazio>
+      ) : (
         <div className="tabela-rolagem">
           <table className="tabela">
-            <thead><tr><th>Cliente</th><th>Rua</th><th>Pedido</th><th>Produto</th><th className="num">Entrada</th><th className="num">Saída</th><th className="num">Saldo</th><th>Desde</th><th></th></tr></thead>
+            <thead><tr><th>Cliente</th><th>Rua</th><th>Pedido</th><th>Produto</th><th className="num">Entrou</th><th className="num">Saiu</th><th className="num">Sobrando</th><th>Desde</th><th>O que fazer</th></tr></thead>
             <tbody>
-              {dados?.map((s, i) => (
+              {dados.map((s, i) => (
                 <tr key={i}>
-                  <td>{s.cliente}</td><td><b>{s.rua}</b></td>
-                  <td>{s.pedido ? <Link to={`/pedidos/${s.pedido_id}`}>{s.item}</Link> : <span className="muted">sem pedido</span>}{s.cancelado && <span className="badge badge-vermelho">cancelado</span>}</td>
+                  <td>{s.cliente}</td><td>{s.rua ? <span className="chip">📍 {s.rua}</span> : <span className="muted pequeno">sem rua</span>}</td>
+                  <td>{s.pedido ? <Link to={`/pedidos/${s.pedido_id}`}>{s.item}</Link> : <span className="chip">sem pedido</span>}{s.cancelado && <span className="chip vermelho">cancelado</span>}</td>
                   <td><b>{s.codigo}</b><div className="muted pequeno">{s.descricao}</div></td>
-                  <td className="num">{s.entrou}</td><td className="num">{s.saiu}</td><td className="num"><b className="txt-alerta">{s.saldo}</b></td>
+                  <td className="num">{n(s.entrou)}</td><td className="num">{n(s.saiu)}</td><td className="num"><span className="chip amarelo">{n(s.saldo)}</span></td>
                   <td className="pequeno">{fmtData(s.desde)}</td>
-                  <td className="acoes">
+                  <td><div className="ac-acoes">
                     <button className="btn btn-primario btn-p" onClick={() => setVinc(s)}>Usar em pedido</button>
                     {pode('ajuste') && <button className="btn btn-leve btn-p" onClick={() => setAj(s)}>Ajustar</button>}
-                  </td>
+                  </div></td>
                 </tr>
               ))}
-              {dados?.length === 0 && <tr><td colSpan={9} className="muted">Nenhuma sobra. 🎯</td></tr>}
             </tbody>
           </table>
         </div>
@@ -66,8 +81,8 @@ function VincularModal({ s, onFechar }) {
   return (
     <Modal titulo={`Usar sobra de ${s.codigo} em outro pedido`} largo onFechar={onFechar}
       rodape={<><button className="btn btn-leve" onClick={onFechar}>Cancelar</button><button className="btn btn-primario" disabled={!dest || qtd < 1 || qtd > Math.min(s.saldo, falta)} onClick={salvar}>Vincular {qtd} un.</button></>}>
-      <p>Disponível: <b>{s.saldo}</b> un. em <b>{s.rua}</b> ({s.cliente})</p>
-      {!dados ? <Carregando /> : dados.length === 0 ? <div className="vazio">Nenhum pedido em aberto precisando deste produto.</div> : (
+      <p>Disponível: <b>{s.saldo}</b> peça(s) em <b>{s.rua || 'sem rua'}</b> ({s.cliente}). Escolha abaixo o pedido que vai receber estas peças.</p>
+      {!dados ? <Carregando /> : dados.length === 0 ? <Vazio icone="📋" titulo="Nenhum pedido precisa deste produto">Quando um pedido em aberto precisar dele, ele aparece aqui para você escolher.</Vazio> : (
         <div className="tabela-rolagem"><table className="tabela"><thead><tr><th></th><th>Pedido/item</th><th>Cliente</th><th className="num">Pedido</th><th className="num">Recebido</th><th className="num">Falta</th></tr></thead>
           <tbody>{dados.map((d) => <tr key={d.pedido_item_id} className={dest?.pedido_item_id === d.pedido_item_id ? 'linha-sel' : ''} onClick={() => { setDest(d); setQtd(Math.min(s.saldo, d.qtd_pedida - d.recebido)); }} style={{ cursor: 'pointer' }}>
             <td><input type="radio" readOnly checked={dest?.pedido_item_id === d.pedido_item_id} /></td><td>{d.numero_origem}</td><td>{d.cliente} <span className="muted">({d.rua || 'sem rua'})</span></td><td className="num">{d.qtd_pedida}</td><td className="num">{d.recebido}</td><td className="num"><b>{d.qtd_pedida - d.recebido}</b></td></tr>)}</tbody></table></div>

@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, Link } from 'react-router-dom';
 import Scanner from '../components/Scanner.jsx';
-import { Resultado, Carregando, ErroBox, Progresso, useCarregar, useDialog, useToast, Modal } from '../components/ui.jsx';
+import { Resultado, Carregando, ErroBox, Progresso, useCarregar, useDialog, useToast, Modal, Cabecalho, Ajuda } from '../components/ui.jsx';
 import { get, post } from '../api.js';
 import { feedback } from '../feedback.js';
 import { tratarCodigoDesconhecido, dicaSemPermissao } from '../components/codigoDesconhecido.js';
@@ -37,21 +37,30 @@ export function ConferenciaLista() {
   const expedir = useExpedir();
   const [aba, setAba] = useState('conferencia');
   return (
-    <>
-      <div className="abas abas-topo">
-        <button className={aba === 'conferencia' ? 'ativa' : ''} onClick={() => setAba('conferencia')}>Na doca / conferir</button>
-        <button className={aba === 'expedicao' ? 'ativa' : ''} onClick={() => setAba('expedicao')}>Conferidos — registrar saída</button>
+    <div className="pagina">
+      <Cabecalho icone="✅" titulo="Conferência" descricao="Confira na doca (área de expedição) o que foi separado e registre a saída do pedido." />
+      <Ajuda id="conferencia" passos={[
+        'Na aba “Na doca / conferir”, escolha o pedido e toque em “Conferir pedido”.',
+        'Bipe cada produto que está na doca. A tela avisa se algo não pertence ao pedido.',
+        'Ao completar, finalize a conferência.',
+        'Na aba “Conferidos — registrar saída”, registre a saída: o estoque é baixado.',
+      ]}>Faz parte do <b>fluxo por etapas</b>: separar das ruas → levar para a doca → conferir → expedir.</Ajuda>
+      <div className="abas op-abas" role="tablist">
+        <button role="tab" aria-selected={aba === 'conferencia'} className={aba === 'conferencia' ? 'ativa' : ''} onClick={() => setAba('conferencia')}>📦 Na doca / conferir</button>
+        <button role="tab" aria-selected={aba === 'expedicao'} className={aba === 'expedicao' ? 'ativa' : ''} onClick={() => setAba('expedicao')}>🚚 Conferidos — registrar saída</button>
       </div>
       {aba === 'conferencia' ? (
-        <ListaPedidosEtapa key="c" etapa="conferencia" titulo="Conferência" acao={(p) => (p.conferencia_aberta_id ? 'Continuar conferência' : 'Conferir pedido')}
+        <ListaPedidosEtapa key="c" embutida etapa="conferencia" titulo="Conferência" acao={(p) => (p.conferencia_aberta_id ? 'Continuar conferência' : 'Conferir pedido')}
+          vazio={{ icone: '📦', titulo: 'Nada na doca para conferir', texto: 'Os pedidos aparecem aqui depois que a separação envia os produtos para a doca.', acao: <Link to="/separacao" className="btn btn-leve">Ir para Separação</Link> }}
           extra={(p) => <div className="pequeno">Na doca: <b>{p.na_doca}</b> un. de {p.pedida - p.expedido} pendentes</div>}
           onAcao={async (p) => { try { const c = await post(`/pedidos/${p.id}/conferencia`); nav('/conferencia/' + c.id); } catch (e) { toast(e.message, 'ERRO'); } }} />
       ) : (
-        <ListaPedidosEtapa key="e" etapa="expedicao" titulo="Saída / Expedição" acao="🚚 Registrar saída"
+        <ListaPedidosEtapa key="e" embutida etapa="expedicao" titulo="Saída / Expedição" acao="🚚 Registrar saída"
+          vazio={{ icone: '🚚', titulo: 'Nenhum pedido conferido esperando saída', texto: 'Quando uma conferência for finalizada, o pedido aparece aqui para registrar a saída.' }}
           extra={(p) => <div className="pequeno">Conferido: <b>{p.conferido}</b> un.</div>}
           onAcao={(p, recarregar) => expedir(p, () => recarregar())} />
       )}
-    </>
+    </div>
   );
 }
 
@@ -59,7 +68,14 @@ export function SaidaLista() {
   const nav = useNavigate();
   const toast = useToast();
   return (
-    <ListaPedidosEtapa etapa="saida" titulo="Saída por bipagem"
+    <ListaPedidosEtapa etapa="saida" titulo="Saída por pedido" icone="🚚"
+      descricao="Escolha o pedido, bipe os produtos e dê saída do estoque."
+      ajuda={<Ajuda id="saida" passos={[
+        'Escolha o pedido abaixo e toque em “Bipar e dar saída”.',
+        'Bipe cada produto do pedido. A tela avisa se algo não pertence a ele.',
+        'Quando estiver tudo bipado, toque em “Dar saída do pedido”: o estoque é baixado.',
+      ]}>Para caminhão com várias peças de um cliente, use <Link to="/carregamento">Carregamento</Link>.</Ajuda>}
+      vazio={{ icone: '🚚', titulo: 'Nenhum pedido para dar saída', texto: 'Pedidos com produtos no estoque aparecem aqui. Veja em Pedidos em que etapa está cada um.', acao: <Link to="/pedidos" className="btn btn-leve">Ver pedidos</Link> }}
       acao={(p) => (p.conferencia_aberta_id ? 'Continuar bipagem' : 'Bipar e dar saída')}
       extra={(p) => <div className="pequeno">No estoque: <b>{p.em_estoque + p.separado + p.na_doca}</b> un. · Pedido: {p.pedida} · Já saiu: {p.expedido}</div>}
       onAcao={async (p) => { try { const c = await post(`/pedidos/${p.id}/saida`); nav('/saida/' + c.id); } catch (e) { toast(e.message, 'ERRO'); } }} />
@@ -125,19 +141,31 @@ export function ConferenciaTela() {
   const voltar = direta ? '/saida' : '/conferencia';
   return (
     <div className="pagina pagina-op">
-      <div className="op-cabeca">
-        <div>
-          <div className="muted pequeno">{direta ? 'SAÍDA POR BIPAGEM' : 'CONFERÊNCIA'}</div>
+      <div className="op-topo">
+        <Link to={voltar} className="cab-voltar op-voltar">← {direta ? 'Saída por pedido' : 'Conferência'}</Link>
+        <div className="op-cab-chips"><span className="chip azul">{direta ? '🚚 Saída por pedido' : '✅ Conferência'}</span>{!aberta && <span className="chip">Encerrada</span>}</div>
+      </div>
+      <div className="op-cabeca op-cab-caminhao">
+        <div className="op-cab-texto">
           <h1 className="op-titulo">Pedido {c.pedido}</h1>
-          <div className="muted">{c.clientes.join(' / ')}</div>
+          <div className="muted pequeno">{c.clientes.join(' / ')}</div>
         </div>
-        <div className="contador"><b>{c.total_conferido}</b>/{c.total_esperado}</div>
+        <div className="contador op-contador" title={direta ? 'unidades bipadas' : 'unidades conferidas'}><b>{c.total_conferido}</b><small>de {c.total_esperado}</small></div>
       </div>
       <Progresso feito={c.total_conferido} total={c.total_esperado} />
+      {aberta && <Ajuda id={direta ? 'saida-tela' : 'conferencia-tela'} titulo="Como bipar" passos={direta ? [
+        'Bipe cada produto do pedido.',
+        'Verde = produto completo. Vermelho = não pertence ao pedido ou passou da quantidade.',
+        'Tudo bipado? Toque em “Dar saída do pedido”: o estoque é baixado.',
+      ] : [
+        'Bipe cada produto que está na doca (área de expedição).',
+        'Verde = produto completo. Vermelho = não pertence ao pedido ou passou da quantidade.',
+        'Tudo conferido? Finalize e registre a saída.',
+      ]} />}
       {aberta && <Scanner titulo="BIPAR PRODUTO" onLeitura={onLeitura} />}
       <Resultado r={res} />
       <div className="tabela-rolagem"><table className="tabela tabela-op tabela-conf">
-        <thead><tr><th>Produto</th><th className="num"><span className="so-desk">Esperado</span><span className="so-mob">Esp.</span></th><th className="num"><span className="so-desk">{direta ? 'Bipado' : 'Conferido'}</span><span className="so-mob">{direta ? 'Bip.' : 'Conf.'}</span></th>{direta && <th className="num"><span className="so-desk">No estoque</span><span className="so-mob">Est.</span></th>}</tr></thead>
+        <thead><tr><th>Produto</th><th className="num"><span className="so-desk">Qtd do pedido</span><span className="so-mob">Pedido</span></th><th className="num">{direta ? 'Bipado' : 'Conferido'}</th>{direta && <th className="num"><span className="so-desk">No estoque</span><span className="so-mob">Estoque</span></th>}</tr></thead>
         <tbody>
           {c.itens.map((i) => (
             <tr key={i.id} className={i.conferido === i.esperado ? 'linha-ok' : i.conferido > 0 ? 'linha-parcial' : ''}>
@@ -159,7 +187,8 @@ export function ConferenciaTela() {
         </div>
       )}
       <details className="historico" open={c.divergencias > 0}>
-        <summary>Leituras ({c.divergencias} divergência{c.divergencias === 1 ? '' : 's'})</summary>
+        <summary>🕘 Leituras ({c.divergencias} divergência{c.divergencias === 1 ? '' : 's'})</summary>
+        {!c.leituras.length && <div className="hist-linha muted">Nenhuma leitura ainda.</div>}
         {c.leituras.map((l) => <div key={l.id} className={'hist-linha ' + l.nivel.toLowerCase()}>{l.nivel === 'SUCESSO' ? '✓' : '❌'} {l.codigo_lido} — {l.mensagem}</div>)}
       </details>
 

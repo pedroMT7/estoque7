@@ -2,7 +2,13 @@
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
+import '@fontsource-variable/inter';
 import '../estilo.css';
+import '../design.css';
+import '../estilo-operacao.css';
+import '../estilo-acompanhar.css';
+import '../estilo-cadastros.css';
+import '../estilo-etiquetas.css';
 import { iniciarServidorLocal, aoMudar, resetarDados, carregarExemplo } from './servidor-local.js';
 import { modoArmazenamento } from './db-local.js';
 

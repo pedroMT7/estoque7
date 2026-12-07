@@ -85,10 +85,16 @@ export async function iniciarServidorLocal(progresso = () => {}) {
       await q('INSERT INTO usuarios(nome,login,senha_hash,perfil) VALUES ($1,$2,$3,$4)', [nome, login, await hashSenha('1234'), perfil]);
     }
   }
+  // perfil Motorista (tela Minha viagem) chegou depois: entra também nos bancos de teste que já existiam
+  if (!(await q(`SELECT 1 FROM usuarios WHERE login='motorista'`)).rows.length) {
+    await q('INSERT INTO usuarios(nome,login,senha_hash,perfil) VALUES ($1,$2,$3,$4)', ['Motorista', 'motorista', await hashSenha('1234'), 'MOTORISTA']);
+  }
   const fetchOriginal = window.fetch.bind(window);
   window.fetch = async (input, init = {}) => {
     const url = typeof input === 'string' ? input : input.url;
-    if (!new URL(url, location.href).pathname.includes('/api/')) return fetchOriginal(input, init);
+    const alvo = new URL(url, location.href);
+    // só o /api/ deste endereço; serviços de mapa de fora (ex.: overpass-api.de/api/…) vão para a internet
+    if (alvo.origin !== location.origin || !alvo.pathname.includes('/api/')) return fetchOriginal(input, init);
     const metodo = (init.method || 'GET').toUpperCase();
     const headers = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
     let corpo = init.body;

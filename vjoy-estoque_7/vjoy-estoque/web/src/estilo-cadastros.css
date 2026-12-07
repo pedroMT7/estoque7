@@ -1,0 +1,79 @@
+/* telas: cadastros */
+
+/* ---------- comuns */
+.cad-dentro { box-shadow: none; border-radius: 0; border-left: 0; border-right: 0; border-bottom: 0; }
+.cad-col-nome { min-width: 180px; }
+.cad-sel-rua { min-width: 110px; }
+.cad-fora { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .25rem; }
+.form .campo { font-weight: 400; }
+
+/* ---------- ruas */
+.cad-lote { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+.cartao.sem-padding > .vazio, .cartao.sem-padding > .carregando, .cartao.sem-padding > .erro-box { margin: .9rem 1.1rem 1.1rem; }
+
+/* ---------- produtos */
+.cad-cartao-filtros { padding: .2rem 1.1rem .4rem; display: grid; gap: .7rem; }
+.cad-cartao-filtros .campo { max-width: 520px; }
+.cad-resumo { margin: 0; }
+.cad-aviso { display: grid; grid-template-columns: auto 1fr auto; gap: .7rem; align-items: center; padding: .8rem 1rem; margin: 0 0 1rem; border-radius: var(--raio); background: var(--alerta-fundo); color: var(--alerta); border: 1px solid var(--alerta); font-size: .95rem; }
+.cad-aviso:hover { text-decoration: none; filter: brightness(.98); }
+.cad-aviso-ic { font-size: 1.3rem; }
+.cad-lista-info { margin: 0; padding-left: 1.1rem; display: grid; gap: .3rem; font-size: .88rem; color: var(--texto-2); }
+.cad-arquivo { width: 100%; min-width: 0; padding: .55rem; border: 1px dashed var(--borda-forte); border-radius: 10px; background: var(--superficie-2); min-height: 44px; }
+.cad-res { overflow-wrap: anywhere; }
+#cad-desconhecidos { scroll-margin-top: 70px; }
+.cad-tabela-alta { max-height: min(560px, 65dvh); overflow: auto; }
+.cad-tabela-alta thead th { position: sticky; top: 0; z-index: 1; background: var(--superficie-2); }
+
+/* ---------- usuários */
+.cad-perfis { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: .6rem; }
+.cad-perfil { display: grid; grid-template-columns: auto 1fr; gap: .65rem; align-items: start; padding: .7rem .8rem; border: 1px solid var(--borda); border-radius: 12px; background: var(--superficie-2); }
+.cad-perfil p { margin: .15rem 0 0; font-size: .86rem; color: var(--texto-2); line-height: 1.35; }
+.cad-perfil-ic { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; font-size: 1.2rem; background: var(--superficie); border: 1px solid var(--borda); }
+
+/* ---------- etiquetas (só tela; a impressão continua no estilo.css) */
+.cad-filtros-et { grid-template-columns: minmax(0, 1fr) auto; }
+.cad-sel-botoes { align-self: end; }
+@media (max-width: 600px) { .cad-filtros-et { grid-template-columns: 1fr; } .cad-sel-botoes > .btn { flex: 1 1 auto; } }
+.cad-lista-sel { padding: .25rem .5rem; }
+.cad-lista-sel .check-linha { min-height: 44px; align-items: center; border-bottom: 1px solid var(--borda); }
+.cad-lista-sel .check-linha:last-child { border-bottom: 0; }
+.cad-sel-txt { display: flex; flex-wrap: wrap; gap: .2rem .5rem; align-items: center; min-width: 0; }
+.cad-sec { font-size: 1.02rem; margin: 1.2rem 0 .6rem; }
+
+/* ---------- importar */
+.cad-passos { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+.cad-passos li { display: flex; align-items: center; gap: .5rem; padding: .6rem .75rem; border-radius: 12px; border: 1px solid var(--borda); background: var(--superficie); color: var(--muted); font-weight: 650; font-size: .9rem; min-width: 0; }
+.cad-passos li span { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--superficie-2); border: 1px solid var(--borda); font-size: .8rem; }
+.cad-passos li.atual { border-color: var(--primaria-borda); background: var(--primaria-suave); color: var(--primaria); }
+.cad-passos li.atual span { background: var(--primaria); border-color: var(--primaria); color: #fff; }
+.cad-passos li.feito { color: var(--ok); }
+.cad-passos li.feito span { background: var(--ok-fundo); border-color: transparent; color: var(--ok); }
+@media (max-width: 600px) { .cad-passos li { flex-direction: column; text-align: center; gap: .3rem; font-size: .78rem; padding: .5rem .3rem; line-height: 1.2; } }
+.cad-upload { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .8rem; align-items: start; }
+.cad-upload .btn { margin-top: 1.35rem; }
+@media (max-width: 600px) { .cad-upload { grid-template-columns: 1fr; } .cad-upload .btn { margin-top: 0; width: 100%; } }
+.cad-resumo-imp { background: var(--superficie-2); border: 1px solid var(--borda); border-radius: 12px; padding: .75rem .9rem; margin: 0 0 1rem; }
+.cad-resumo-imp p { margin: .2rem 0; }
+.cad-resumo-imp .grande { font-size: 1.05rem; }
+.cad-explica { margin: 0 0 .6rem; }
+.cad-sel-acao { min-width: 220px; max-width: 100%; }
+.cad-confirmar-txt { display: grid; gap: .15rem; margin-top: 1rem; padding-top: .9rem; border-top: 1px solid var(--borda); }
+.cad-quebra { overflow-wrap: anywhere; min-width: 140px; }
+.cad-regra { font-size: .88rem; color: var(--texto-2); background: var(--superficie-2); border: 1px solid var(--borda); border-radius: 10px; padding: .55rem .75rem; margin: 0 0 .8rem; }
+.cad-barra.barra-acao { box-shadow: 0 -10px 12px -10px rgba(0,0,0,.12); display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; background: var(--superficie); padding: .6rem 0; margin: 0; }
+.cad-barra .btn-g { flex: 0 1 auto; }
+@media (max-width: 600px) { .cad-barra > .btn { flex: 1 1 100%; } }
+
+/* ---------- login */
+.cad-login { background: radial-gradient(900px 500px at 15% -10%, color-mix(in srgb, var(--primaria-2) 35%, transparent), transparent), radial-gradient(700px 500px at 110% 110%, color-mix(in srgb, var(--primaria) 30%, transparent), transparent), var(--fundo); }
+.cad-login-caixa { gap: .9rem; padding: 2rem 1.6rem 1.6rem; border: 1px solid var(--borda); }
+.cad-login-marca { display: grid; justify-items: center; gap: .35rem; margin-bottom: .2rem; }
+.cad-login-marca .login-logo { width: 76px; height: 76px; border-radius: 20px; box-shadow: var(--sombra-forte); }
+.cad-login-marca h1 { font-size: 1.7rem; letter-spacing: -.02em; font-weight: 500; }
+.cad-login-marca h1 b { font-weight: 800; }
+.cad-login-sub { margin: 0; display: inline-block; padding: .2rem .75rem; border-radius: 99px; background: var(--primaria-suave); color: var(--primaria); font-weight: 700; font-size: .85rem; border: 1px solid var(--primaria-borda); }
+.cad-login-txt { margin: 0 0 .2rem; }
+.cad-login-rodape { margin: .2rem 0 0; }
+.cad-aviso-rua { background: var(--primaria-suave); border: 1px solid var(--primaria-borda); color: var(--texto); border-radius: var(--raio); padding: .7rem .9rem; margin: 0 0 1rem; font-size: .92rem; }
+.cad-acoes-linha { display: flex; gap: .35rem; justify-content: flex-end; flex-wrap: wrap; }

@@ -100,25 +100,33 @@ export default function Scanner({ titulo = 'BIPAR CÓDIGO', onLeitura, desabilit
     return () => clearInterval(t);
   }, [manterFoco, camera, desabilitado, focar]);
 
-  // leitura que chega com o foco FORA do campo (num botão, no fundo da página): captura a rajada do leitor mesmo assim
+  // tempo de cada tecla: separa leitor (rajada rápida) de pessoa digitando; leitor sem Enter envia sozinho
+  const marcarTecla = useCallback(() => {
+    const agora = performance.now();
+    if (tempos.current.length && agora - tempos.current[tempos.current.length - 1] > 300) tempos.current = [];
+    tempos.current.push(agora);
+    clearTimeout(timer.current);
+    if (semEnterRef.current) timer.current = setTimeout(() => { if (valorRef.current && veioDeLeitor(tempos.current)) enviar(); }, FIM_MS);
+  }, [enviar]);
+
+  // leitura que chega com o foco FORA do campo (num botão, no fundo da página): a primeira tecla já traz
+  // o cursor para o campo e o resto da leitura cai inteiro nele (nada se perde e nenhum botão é apertado sem querer)
   useEffect(() => {
     if (camera || desabilitado) return;
-    let buf = '', ts = [], t = null;
-    const fim = () => { const b = buf, ok = veioDeLeitor(ts); buf = ''; ts = []; if (b && ok) processar(b); };
     const h = (e) => {
       if (modalAberto()) return; // o modal trata (confirma / troca / ignora)
-      const alvo = e.target;
-      if (alvo === inputRef.current || ehCampoTexto(alvo) || alvo?.tagName === 'SELECT') return;
-      if (ehFimDeLeitura(e)) { if (buf) { e.preventDefault(); e.stopPropagation(); clearTimeout(t); fim(); } return; }
+      const alvo = e.target, inp = inputRef.current;
+      if (!inp || alvo === inp || ehCampoTexto(alvo) || alvo?.tagName === 'SELECT') return;
       if (!ehCaractere(e)) return;
-      const agora = performance.now();
-      if (ts.length && agora - ts[ts.length - 1] > 300) { buf = ''; ts = []; }
-      buf += e.key; ts.push(agora);
-      clearTimeout(t); if (semEnterRef.current) t = setTimeout(fim, FIM_MS);
+      e.preventDefault(); e.stopPropagation();
+      inp.focus({ preventScroll: true });
+      valorRef.current = (valorRef.current || '') + e.key;
+      setValor(valorRef.current);
+      marcarTecla();
     };
     window.addEventListener('keydown', h, true);
-    return () => { window.removeEventListener('keydown', h, true); clearTimeout(t); };
-  }, [camera, desabilitado, processar]);
+    return () => window.removeEventListener('keydown', h, true);
+  }, [camera, desabilitado, marcarTecla]);
 
   // leitor no modo serial (COM): reconecta sozinho se já foi autorizado antes
   useEffect(() => {
@@ -131,22 +139,27 @@ export default function Scanner({ titulo = 'BIPAR CÓDIGO', onLeitura, desabilit
   const aoTeclar = (e) => {
     if (ehFimDeLeitura(e)) { if (e.key !== 'Enter' || e.ctrlKey) { e.preventDefault(); if (valorRef.current) enviar(); } return; }
     if (!ehCaractere(e)) return;
-    const agora = performance.now();
-    if (tempos.current.length && agora - tempos.current[tempos.current.length - 1] > 300) tempos.current = [];
-    tempos.current.push(agora);
-    // leitor configurado SEM Enter no final: quando a rajada para, envia sozinho
-    clearTimeout(timer.current);
-    if (semEnterRef.current) timer.current = setTimeout(() => { if (valorRef.current && veioDeLeitor(tempos.current)) enviar(); }, FIM_MS);
+    marcarTecla(); // leitor configurado SEM Enter no final: quando a rajada para, envia sozinho
   };
 
   const recente = ultima && Date.now() - ultima.em < 4000;
+  const toque = ehToque();
   return (
-    <div className={'scanner' + (grande ? ' scanner-grande' : '')}>
-      <div className="scanner-titulo">{titulo}</div>
-      <button type="button" className={'leitor-status ' + (pronto ? 'pronto' : 'parado')} onClick={() => { window.focus(); focar(); }}>
-        {pronto ? (recente ? <>✓ Lido: <b>{ultima.c}</b></> : '🟢 Leitor pronto — pode bipar') : '🔴 Leitor parado — toque/clique aqui para ativar'}
-        {serialEst === 'conectado' && <span className="pequeno"> · 🔌 serial</span>}
-      </button>
+    <div className={'scanner' + (grande ? ' scanner-grande' : '') + (pronto ? '' : ' scanner-parado')}>
+      <div className="scanner-topo">
+        <div className="scanner-titulo">{titulo}</div>
+        {pronto && (
+          <button type="button" className="leitor-status pronto" onClick={() => { window.focus(); focar(); }} title="O leitor de código de barras está pronto">
+            {recente ? <>✓ <b>{ultima.c}</b></> : <><i aria-hidden /> Pronto para bipar</>}
+            {serialEst === 'conectado' && <span className="pequeno"> · 🔌</span>}
+          </button>
+        )}
+      </div>
+      {!pronto && (
+        <button type="button" className="leitor-status parado" onClick={() => { window.focus(); focar(); }}>
+          👆 Toque aqui antes de bipar com o leitor
+        </button>
+      )}
       <form onSubmit={enviar} className="scanner-linha">
         <input
           ref={inputRef}
@@ -166,15 +179,17 @@ export default function Scanner({ titulo = 'BIPAR CÓDIGO', onLeitura, desabilit
         />
         {valor && <button className="btn btn-primario" type="submit" disabled={desabilitado}>OK</button>}
       </form>
-      <div className="scanner-botoes">
+      <div className={'scanner-botoes' + (toque ? '' : ' so-camera')}>
         <button type="button" className="btn btn-camera" onClick={() => setCamera(true)} disabled={desabilitado}>
           <span aria-hidden>📷</span> CÂMERA
         </button>
-        <button type="button" className="btn btn-leve" onClick={() => { setDigitar((d) => !d); setTimeout(focar, 50); }} title="Digitar o código manualmente">
-          ⌨️ {digitar ? 'Teclado ligado' : 'Digitar'}
-        </button>
+        {toque && (
+          <button type="button" className="btn btn-leve btn-digitar" onClick={() => { setDigitar((d) => !d); setTimeout(focar, 50); }} title="Abrir o teclado para digitar o código">
+            ⌨️ {digitar ? 'Fechar teclado' : 'Digitar'}
+          </button>
+        )}
       </div>
-      <button type="button" className="link-leitor" onClick={() => setOpcoes((o) => !o)}>🔧 Leitor de código de barras: opções e teste {opcoes ? '▲' : '▼'}</button>
+      <button type="button" className="link-leitor" onClick={() => setOpcoes((o) => !o)} aria-expanded={opcoes}>⚙️ Leitor de código de barras {opcoes ? '▲' : '▼'}</button>
       {opcoes && (
         <div className="leitor-opcoes">
           <button type="button" className="btn btn-primario btn-bloco" onClick={() => setTeste(true)}>🧪 Testar meu leitor</button>

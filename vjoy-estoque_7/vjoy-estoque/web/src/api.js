@@ -10,14 +10,14 @@ export const semConexao = (e) => e?.codigo === 'SEM_CONEXAO';
 let aoExpirar = () => {};
 export const definirAoExpirar = (fn) => { aoExpirar = fn; };
 
-export async function api(url, { method = 'GET', body, form } = {}) {
+export async function api(url, { method = 'GET', body, form, keepalive } = {}) {
   const headers = {};
   const t = lerToken();
   if (t) headers.authorization = 'Bearer ' + t;
   if (body !== undefined) headers['content-type'] = 'application/json';
   let r;
   try {
-    r = await fetch('/api' + url, { method, headers, body: form || (body !== undefined ? JSON.stringify(body) : undefined) });
+    r = await fetch('/api' + url, { method, headers, body: form || (body !== undefined ? JSON.stringify(body) : undefined), ...(keepalive ? { keepalive: true } : {}) });
   } catch {
     throw new ApiError('Sem conexão com o servidor. Verifique o Wi-Fi.', 0, { codigo: 'SEM_CONEXAO' });
   }
