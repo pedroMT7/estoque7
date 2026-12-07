@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import { q } from './db.js';
 import { falha } from './erros.js';
 
-export const PERFIS = ['ADMIN', 'ESTOQUE', 'EXPEDICAO', 'CONFERENCIA', 'GESTAO'];
+export const PERFIS = ['ADMIN', 'ESTOQUE', 'EXPEDICAO', 'CONFERENCIA', 'GESTAO', 'MOTORISTA'];
 
 // Permissão -> perfis que podem (ADMIN sempre pode tudo)
 export const PERMISSOES = {
@@ -18,6 +18,10 @@ export const PERMISSOES = {
   cadastros: ['GESTAO'],     // clientes, ruas, produtos
   autorizar: ['GESTAO'],     // autorizar divergências
   usuarios: [],              // só ADMIN
+  rotas: ['GESTAO', 'EXPEDICAO'],        // montar rota de entrega (pedágio, diesel, ordem das paradas) e endereço dos clientes
+  rastreamento: ['GESTAO', 'EXPEDICAO'], // mapa da frota: onde está cada caminhão
+  motorista: ['MOTORISTA', 'EXPEDICAO'], // tela Minha viagem: rota do dia, navegação, entregas e envio da localização
+  etiquetas: ['ESTOQUE', 'EXPEDICAO', 'CONFERENCIA', 'GESTAO'], // Estação de etiquetas: o computador da impressora imprime o que os celulares bipam
 };
 
 export const pode = (perfil, perm) => perfil === 'ADMIN' || (PERMISSOES[perm] || []).includes(perfil);

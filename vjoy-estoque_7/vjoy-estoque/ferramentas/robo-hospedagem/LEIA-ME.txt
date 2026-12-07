@@ -1,0 +1,39 @@
+﻿ROBÔ DE HOSPEDAGEM VJOY (versão 1, 04/12/2026)
+
+Coloca o sistema no ar de graça: envia o código para o seu GitHub, cria o servidor no Render
+(grátis, região Ohio) ligado ao banco do Supabase e, se você quiser, copia os dados antigos da
+Railway. Use num computador com Windows.
+
+O QUE FICA COM VOCÊ (o robô explica cada um na hora e abre a página certa)
+- Entrar nas suas contas do GitHub, do Render e da Railway.
+- Copiar 2 chaves: uma do GitHub e uma do Render. O robô usa as chaves no lugar do seu login.
+- Colar a senha do banco do Supabase (a que você criou junto com o projeto).
+O resto é com o robô: enviar os arquivos do sistema, criar o servidor com todas as configurações,
+acompanhar a construção, conferir o banco, copiar os dados da Railway e limpar o que era temporário.
+
+COMO USAR
+1) Extraia este zip numa pasta (botão direito no zip > Extrair tudo). Não rode de dentro do zip.
+2) Dois cliques em "INICIAR-ROBO.bat".
+   Se aparecer "O Windows protegeu o computador": Mais informações > Executar assim mesmo.
+3) Siga o que aparece na janela. Para colar: Ctrl+V ou botão direito do mouse.
+   Chaves e senhas não aparecem enquanto você cola (ficam escondidas): é normal.
+4) Depois dos 4 passos, o robô trabalha sozinho de 10 a 20 minutos. Não feche a janela.
+   Se clicar dentro dela, o Windows pausa: aperte ESC para continuar.
+5) No fim ele mostra o endereço novo do sistema, abre ele no navegador e grava um resumo
+   em RESULTADO.txt, nesta pasta (sem senhas).
+
+SE DER ERRO
+Tire um print da janela do robô e mande na conversa com a Claude.
+Pode rodar o robô de novo quantas vezes precisar: ele continua de onde parou, sem criar
+outro servidor nem outro repositório.
+
+BOM SABER
+- Chaves e senhas ficam só na memória enquanto o robô roda. Não são gravadas neste computador
+  e vão direto para o GitHub e o Render.
+- A chave do GitHub vence sozinha em 30 dias. A do Render, apague quando terminar:
+  Render > sua foto > Account Settings > API Keys > Delete.
+- Se o banco da Railway estiver desligado (plano acabou), o robô avisa e você escolhe: ligar o
+  banco lá e tentar de novo, ou começar o sistema vazio.
+- O robô não paga nada, não apaga nada na Railway e não mexe em outros repositórios. No
+  repositório do sistema, ele só troca a pasta vjoy-estoque pela versão desta pasta "sistema"
+  (o que sair continua no histórico do GitHub).

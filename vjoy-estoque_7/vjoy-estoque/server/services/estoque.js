@@ -2,7 +2,7 @@
 // Saldo ("bucket") = produto + cliente + rua + item de pedido (NULL = livre) + status.
 import { q, tx } from '../db.js';
 import { falha, ErroNegocio } from '../erros.js';
-import { validarAutorizacao } from '../auth.js';
+import { validarAutorizacao, pode } from '../auth.js';
 
 const norm = (s) => String(s ?? '').trim().toUpperCase();
 
@@ -77,10 +77,11 @@ export async function criarMov(c, cab, itens) {
 
 export async function registrarLeitura(c, l) {
   const { rows } = await (c || { query: q }).query(
-    `INSERT INTO leituras(operacao,codigo_lido,resultado,nivel,mensagem,usuario_id,autorizado_por,produto_id,cliente_id,pedido_id,separacao_id,conferencia_id,movimentacao_id,carregamento_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+    `INSERT INTO leituras(operacao,codigo_lido,resultado,nivel,mensagem,usuario_id,autorizado_por,produto_id,cliente_id,pedido_id,separacao_id,conferencia_id,movimentacao_id,carregamento_id,quantidade)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
     [l.operacao, String(l.codigo_lido ?? '').slice(0, 200) || '-', l.resultado, l.nivel, l.mensagem || null, l.usuario_id, l.autorizado_por || null,
-      l.produto_id || null, l.cliente_id || null, l.pedido_id || null, l.separacao_id || null, l.conferencia_id || null, l.movimentacao_id || null, l.carregamento_id || null]);
+      l.produto_id || null, l.cliente_id || null, l.pedido_id || null, l.separacao_id || null, l.conferencia_id || null, l.movimentacao_id || null, l.carregamento_id || null,
+      Number.isInteger(l.quantidade) && l.quantidade >= 1 ? l.quantidade : null]);
   return rows[0].id;
 }
 
@@ -609,5 +610,48 @@ export async function transferirRua({ cliente_id, localizacao_origem_id }, usuar
     await criarMov(c, { tipo: 'TRANSFERENCIA', usuario_id: usuario.id, observacao: 'Transferência para a rua atual do cliente' },
       buckets.flatMap((b) => [{ ...b, delta: -b.qtd }, { ...b, localizacao_id: cli.localizacao_id, delta: b.qtd }]));
     return { ok: true, unidades: buckets.reduce((s, b) => s + b.qtd, 0) };
+  });
+}
+
+
+// ---------------------------------------------------------------- DESFAZER ENTRADA (bipou errado)
+const PRAZO_DESFAZER_MS = 2 * 3600e3;
+const marcaDesfeita = (movId) => `Entrada #${movId} desfeita`;
+/**
+ * Desfaz uma entrada registrada por engano. Quem registrou pode desfazer em até 2 horas; a gestão, a qualquer momento.
+ * Só funciona se as peças ainda estão paradas no estoque (não foram separadas, carregadas nem movidas).
+ * Nada é apagado: é lançado um ajuste com a quantidade contrária, ligado à entrada original.
+ */
+export async function desfazerEntrada(movId, usuario) {
+  return tx(async (c) => {
+    const m = (await c.query('SELECT * FROM movimentacoes WHERE id=$1 FOR UPDATE', [movId])).rows[0];
+    if (!m || m.tipo !== 'ENTRADA') falha('Entrada não encontrada.', { status: 404 });
+    if (m.carregamento_id) falha('Esta entrada foi feita sozinha durante um carregamento. Para desfazer, use “Desfazer” ou “−1” na tela do caminhão.');
+    const gestor = pode(usuario.perfil, 'ajuste');
+    if (!gestor && m.usuario_id !== usuario.id) falha('Só quem registrou esta entrada pode desfazê-la. Peça para a gestão.', { status: 403 });
+    if (!gestor && Date.now() - new Date(m.criado_em).getTime() > PRAZO_DESFAZER_MS) falha('Já passou de 2 horas desde a entrada. Peça para a gestão fazer um ajuste de estoque.', { status: 403 });
+    if ((await c.query(`SELECT 1 FROM movimentacoes WHERE tipo='AJUSTE' AND observacao LIKE $1 LIMIT 1`, [marcaDesfeita(movId) + '%'])).rows[0]) falha('Esta entrada já foi desfeita.');
+    const itens = (await c.query('SELECT * FROM movimentacao_itens WHERE movimentacao_id=$1 AND delta>0 ORDER BY id', [movId])).rows;
+    if (!itens.length) falha('Esta entrada não tem peças para desfazer.');
+    for (const id of [...new Set(itens.map((i) => i.produto_id))].sort((a, b) => a - b)) await travarProduto(c, id);
+    const saldos = [];
+    for (const it of itens) {
+      const saldo = (await c.query(`SELECT COALESCE(SUM(delta),0)::int n FROM movimentacao_itens WHERE produto_id=$1 AND cliente_id=$2 AND status='ESTOQUE'
+        AND localizacao_id IS NOT DISTINCT FROM $3 AND pedido_item_id IS NOT DISTINCT FROM $4`, [it.produto_id, it.cliente_id, it.localizacao_id, it.pedido_item_id])).rows[0].n;
+      if (saldo < it.delta) falha('Essas peças já saíram do lugar (foram separadas ou carregadas). Não dá para desfazer — peça um ajuste para a gestão.');
+      saldos.push(saldo);
+    }
+    const motivo = `${marcaDesfeita(movId)} por ${usuario.nome || 'usuário ' + usuario.id} (bipagem por engano)`;
+    const novo = await criarMov(c, { tipo: 'AJUSTE', usuario_id: usuario.id, pedido_id: m.pedido_id, observacao: motivo },
+      itens.map((it) => ({ produto_id: it.produto_id, cliente_id: it.cliente_id, localizacao_id: it.localizacao_id, pedido_item_id: it.pedido_item_id, status: 'ESTOQUE', delta: -it.delta })));
+    for (const [k, it] of itens.entries()) {
+      await c.query(`INSERT INTO ajustes(movimentacao_id,produto_id,cliente_id,pedido_item_id,quantidade_anterior,ajuste,quantidade_final,motivo,usuario_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [novo, it.produto_id, it.cliente_id, it.pedido_item_id, saldos[k], -it.delta, saldos[k] - it.delta, motivo, usuario.id]);
+    }
+    const prod = (await c.query('SELECT codigo, descricao FROM produtos WHERE id=$1', [itens[0].produto_id])).rows[0];
+    const quantidade = itens.reduce((n, i) => n + i.delta, 0);
+    await registrarLeitura(c, { operacao: 'ENTRADA', codigo_lido: '-', resultado: 'ENTRADA_DESFEITA', nivel: 'ALERTA', mensagem: motivo,
+      usuario_id: usuario.id, produto_id: itens[0].produto_id, cliente_id: itens[0].cliente_id, pedido_id: m.pedido_id, movimentacao_id: novo });
+    return { ok: true, quantidade, produto: prod };
   });
 }

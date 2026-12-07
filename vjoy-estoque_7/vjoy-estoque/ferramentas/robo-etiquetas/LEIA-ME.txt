@@ -1,0 +1,44 @@
+﻿ROBÔ DE ETIQUETAS VJOY (versão 1, 26/11/2026)
+
+Converte as etiquetas do ZebraDesigner (.nlbl) em arquivos .prn para o sistema, usando o próprio
+ZebraDesigner: abre cada etiqueta, imprime 1 cópia numa impressora que grava em arquivo e fecha sem
+salvar. Os arquivos .nlbl não são alterados e a TLP 2844 de verdade não imprime nada.
+
+Use no computador onde estão o ZebraDesigner e a TLP 2844.
+
+ANTES: abra o ZebraDesigner uma vez, feche os avisos que aparecerem (licença, novidades) e feche ele.
+Se a Estação de etiquetas estiver aberta neste computador, feche ela enquanto o robô trabalha.
+
+1) Extraia este zip numa pasta (botão direito no zip > Extrair tudo). Não rode de dentro do zip.
+
+2) Uma vez só: dois cliques em "1-Preparar-impressora.bat" e aceite a pergunta do Windows
+   (precisa de administrador). Ele cria a impressora "TLP 2844 - Robo", que grava em
+   C:\Etiquetas\robo\etiqueta.prn, e faz um teste. A "TLP 2844 - Arquivo" (do Guardar sozinho)
+   e a impressora padrão continuam como estão.
+   Se aparecer "O Windows protegeu o computador": Mais informações > Executar assim mesmo.
+
+3) Feche o ZebraDesigner e dê dois cliques em "2-Converter-etiquetas.bat".
+   Escolha a pasta das etiquetas (as subpastas também entram) e digite T para testar com 3.
+   Enquanto ele trabalha, não mexa no mouse nem no teclado (cerca de meio minuto por etiqueta).
+
+4) Confira o teste: no sistema, Etiquetas > Térmica > Enviar etiquetas e escolha os arquivos de
+   C:\Etiquetas\prontas. Veja se cada uma ligou ao produto certo e se a prévia está igual à do
+   ZebraDesigner. Imprima uma e compare com a impressa pelo ZebraDesigner.
+
+5) Deu certo? Rode o "2-Converter-etiquetas.bat" de novo e digite A. Ele pula as que já fez e
+   continua de onde parou (também se a tela bloquear ou se você fechar a janela no meio).
+   No fim, envie os arquivos novos de C:\Etiquetas\prontas do mesmo jeito.
+
+SE PARAR COM ERRO
+Mande aqui na conversa os arquivos C:\Etiquetas\robo\diagnostico.txt e C:\Etiquetas\robo\relatorio.csv.
+O diagnóstico mostra como estavam as janelas do ZebraDesigner na hora (nomes dos botões e das caixas),
+para ajustar o robô. Das outras janelas abertas ele guarda só o nome do programa.
+
+BOM SABER
+- O robô só clica em Imprimir com a "TLP 2844 - Robo" escolhida.
+- Se a TLP 2844 de verdade imprimir alguma coisa durante o teste, feche a janela do robô e avise.
+- Etiquetas com o mesmo nome em pastas diferentes ganham o nome da pasta na frente.
+- Para converter tudo de novo, apague C:\Etiquetas\robo\convertidas.txt.
+- Pode deixar o "Guardar sozinho" ligado: ele não pega as subpastas robo e prontas.
+- A "TLP 2844 - Robo" só serve para o robô: não escolha ela para imprimir. Para tirar depois:
+  Impressoras e scanners > TLP 2844 - Robo > Remover.

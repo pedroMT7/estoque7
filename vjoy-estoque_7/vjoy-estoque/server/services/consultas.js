@@ -135,14 +135,15 @@ export async function estoqueAtual({ cliente_id, produto, rua, pedido, status = 
 }
 
 // ---------------------------------------------------------------- CONSULTA POR CÓDIGO
-export async function consultarCodigo(codigo) {
+export async function consultarCodigo(codigo, { tipo } = {}) {
   const db = { query: q };
-  const cli = await acharCliente(db, codigo);
+  const soProduto = tipo === 'produto'; // aberto pela pesquisa de produto: não confunde com cliente ou rua de mesmo código
+  const cli = soProduto ? null : await acharCliente(db, codigo);
   if (cli) {
     const saldo = await estoqueAtual({ cliente_id: cli.id, status: 'TODOS' });
     return { tipo: 'cliente', cliente: cli, saldo };
   }
-  const loc = (await q('SELECT * FROM localizacoes WHERE UPPER(codigo)=UPPER($1)', [String(codigo).trim()])).rows[0];
+  const loc = soProduto ? null : (await q('SELECT * FROM localizacoes WHERE UPPER(codigo)=UPPER($1)', [String(codigo).trim()])).rows[0];
   if (loc) {
     const saldo = await estoqueAtual({ rua: loc.codigo, status: 'TODOS' });
     const clientes = (await q('SELECT id, nome, codigo FROM clientes WHERE localizacao_id=$1 ORDER BY nome', [loc.id])).rows;
@@ -155,6 +156,39 @@ export async function consultarCodigo(codigo) {
     return { tipo: 'produto', produto: prod, saldo, pedidos };
   }
   return { tipo: 'nenhum' };
+}
+
+// ---------------------------------------------------------------- PESQUISA DE PRODUTO (pedido de 23/11/2026)
+// Sem diferença de acento e de maiúsculas, palavras em qualquer ordem: "baú plus" acha "BAU LINHO PLUS 088". Procura no código,
+// na descrição, no código de barras principal, no código do laboratório e nos códigos de barras ligados ao produto.
+const COM_ACENTO = 'áàâãäåéèêëíìîïóòôõöúùûüçñ';
+const SEM_ACENTO = 'aaaaaaeeeeiiiiooooouuuucn';
+const DE = COM_ACENTO + COM_ACENTO.toUpperCase(), PARA = SEM_ACENTO + SEM_ACENTO;
+const semAcentoSql = (col) => `translate(lower(${col}), '${DE}', '${PARA}')`; // translate também cobre o lower() que só conhece A-Z
+export const semAcento = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const paraLike = (s) => s.replace(/[\\%_]/g, '\\$&');
+export async function pesquisarProdutos({ busca, limite } = {}) {
+  const termo = semAcento(busca).trim().replace(/\s+/g, ' ');
+  const palavras = termo ? termo.split(' ').slice(0, 8).map((p) => p.slice(0, 60)) : [];
+  const lim = Math.min(Math.max(Math.trunc(Number(limite)) || 300, 1), 300);
+  const params = [];
+  const condicoes = palavras.map((p) => {
+    params.push('%' + paraLike(p) + '%');
+    const k = `$${params.length}`;
+    return `(${semAcentoSql('p.codigo')} LIKE ${k} OR ${semAcentoSql('p.descricao')} LIKE ${k} OR ${semAcentoSql("COALESCE(p.codigo_barras,'')")} LIKE ${k}
+      OR ${semAcentoSql("COALESCE(p.codigo_laboratorio,'')")} LIKE ${k} OR EXISTS (SELECT 1 FROM produto_codigos pc WHERE pc.produto_id=p.id AND ${semAcentoSql('pc.codigo')} LIKE ${k}))`;
+  });
+  let ordem = 'p.codigo';
+  if (termo) {
+    // primeiro o código igual ao digitado, depois os códigos que começam com ele; produtos inativos por último
+    params.push(termo, paraLike(termo) + '%');
+    ordem = `(${semAcentoSql('p.codigo')} = $${params.length - 1}) DESC, (${semAcentoSql('p.codigo')} LIKE $${params.length}) DESC, p.ativo DESC, p.codigo`;
+  }
+  params.push(lim);
+  const { rows } = await q(`SELECT p.*, COALESCE((SELECT SUM(qtd) FROM v_saldos s WHERE s.produto_id=p.id AND s.status<>'EXPEDIDO'),0)::int unidades,
+      (SELECT json_agg(pc.codigo ORDER BY pc.codigo) FROM produto_codigos pc WHERE pc.produto_id=p.id) codigos_adicionais
+    FROM produtos p ${condicoes.length ? 'WHERE ' + condicoes.join(' AND ') : ''} ORDER BY ${ordem} LIMIT $${params.length}`, params);
+  return rows;
 }
 
 // ---------------------------------------------------------------- SOBRAS
@@ -198,7 +232,12 @@ export async function dashboard() {
         WHERE m.tipo='EXPEDICAO' AND mi.status='EXPEDIDO' AND ${diaLocal('m.criado_em')} = ${hojeLocal}`),
     um(`SELECT COUNT(*) FILTER (WHERE nivel='ERRO')::int erros, COUNT(*) FILTER (WHERE nivel='ALERTA')::int alertas FROM leituras WHERE ${diaLocal('criado_em')} = ${hojeLocal}`),
     um(`SELECT COUNT(*)::int n FROM leituras WHERE nivel<>'SUCESSO' AND criado_em > now() - interval '30 days'`),
-    sobras(),
+    // só os totais das sobras (mesmo filtro da tela Sobras), somados no banco: antes vinha a lista inteira a cada atualização
+    um(`SELECT COALESCE(SUM(s.qtd),0)::int un, COUNT(*)::int linhas
+        FROM v_saldos s JOIN produtos pr ON pr.id=s.produto_id JOIN clientes cl ON cl.id=s.cliente_id
+        LEFT JOIN pedido_itens pi ON pi.id=s.pedido_item_id LEFT JOIN pedidos p ON p.id=pi.pedido_id
+        LEFT JOIN v_item_resumo r ON r.pedido_item_id=s.pedido_item_id
+        WHERE s.status='ESTOQUE' AND s.qtd>0 AND (s.pedido_item_id IS NULL OR r.expedido >= r.qtd_pedida OR p.cancelado)`),
     listarPedidos({ etapa: 'abertos' }),
     q(`SELECT m.id, m.tipo, m.criado_em, m.observacao, u.nome usuario, p.numero pedido,
          (SELECT SUM(ABS(delta))::int FROM movimentacao_itens x WHERE x.movimentacao_id=m.id AND x.delta>0) qtd,
@@ -216,8 +255,8 @@ export async function dashboard() {
     expedidos_hoje: expedidosHoje.un,
     pedidos_expedidos_hoje: expedidosHoje.pedidos,
     expedidos_total: st.EXPEDIDO || 0,
-    sobras_unidades: sob.reduce((s, r) => s + r.saldo, 0),
-    sobras_linhas: sob.length,
+    sobras_unidades: sob.un,
+    sobras_linhas: sob.linhas,
     divergencias_hoje: divHoje.erros + divHoje.alertas,
     erros_hoje: divHoje.erros,
     alertas_hoje: divHoje.alertas,

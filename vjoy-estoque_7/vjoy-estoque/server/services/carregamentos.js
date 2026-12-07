@@ -1,9 +1,9 @@
 // Pedidos mensais por cliente + carregamento de caminhão (bipagem) + romaneio em PDF
 import PDFDocument from 'pdfkit';
+import bcrypt from 'bcryptjs';
 import { q, tx } from '../db.js';
 import { falha } from '../erros.js';
 import { acharProduto, clientePorId, obterOuCriarCliente, criarMov, registrarLeitura, travarProduto, comLeitura, erroLeitura, saldosBuckets } from './estoque.js';
-
 const TZ = process.env.TZ_EMPRESA || 'America/Sao_Paulo';
 /** 'YYYY-MM' → 'YYYY-MM-01'. Sem valor = mês atual no fuso da empresa. */
 export function normalizarMes(m) {
@@ -51,14 +51,41 @@ export async function pedidoMensal(cliente_id, mesStr) {
 
 export async function resumoMensal(mesStr) {
   const mes = normalizarMes(mesStr);
-  const pms = (await q(`SELECT pm.*, cl.nome cliente FROM pedidos_mensais pm JOIN clientes cl ON cl.id=pm.cliente_id WHERE pm.mes=$1 ORDER BY cl.nome`, [mes])).rows;
-  const out = [];
-  for (const pm of pms) {
-    const p = await progressoPedidoMensal({ query: q }, pm);
-    out.push({ id: pm.id, cliente_id: pm.cliente_id, cliente: pm.cliente, mes, produtos: p.itens.filter((i) => !i.fora_do_pedido).length,
-      total_pedido: p.total_pedido, total_carregado: p.total_carregado, total_em_carregamento: p.total_em_carregamento, total_falta: p.total_falta });
-  }
-  return { mes, pedidos: out };
+  // Mesmas contas de progressoPedidoMensal, mas somadas no próprio banco: antes vinham todos os itens de todos os pedidos
+  // só para somar (muito tráfego a cada atualização da tela inicial).
+  const { rows } = await q(`
+    WITH pms AS (
+      SELECT pm.id, pm.cliente_id, cl.nome cliente FROM pedidos_mensais pm JOIN clientes cl ON cl.id=pm.cliente_id WHERE pm.mes=$1
+    ), itens AS (
+      SELECT pmi.pedido_mensal_id pm_id, pmi.quantidade pedido,
+        COALESCE((SELECT SUM(ci.quantidade) FROM carregamento_itens ci JOIN carregamentos ca ON ca.id=ci.carregamento_id
+                  WHERE ca.pedido_mensal_id=pmi.pedido_mensal_id AND ca.status='FINALIZADO' AND ci.produto_id=pmi.produto_id),0)::int carregado,
+        COALESCE((SELECT SUM(ci.quantidade) FROM carregamento_itens ci JOIN carregamentos ca ON ca.id=ci.carregamento_id
+                  WHERE ca.pedido_mensal_id=pmi.pedido_mensal_id AND ca.status='ABERTO' AND ci.produto_id=pmi.produto_id),0)::int em_carregamento
+      FROM pedido_mensal_itens pmi JOIN produtos pr ON pr.id=pmi.produto_id
+      WHERE pmi.pedido_mensal_id IN (SELECT id FROM pms)
+    ), extras AS (
+      SELECT ca.pedido_mensal_id pm_id,
+        COALESCE(SUM(ci.quantidade) FILTER (WHERE ca.status='FINALIZADO'),0) carregado,
+        COALESCE(SUM(ci.quantidade) FILTER (WHERE ca.status='ABERTO'),0) em_carregamento
+      FROM carregamento_itens ci JOIN carregamentos ca ON ca.id=ci.carregamento_id JOIN produtos pr ON pr.id=ci.produto_id
+      WHERE ca.pedido_mensal_id IN (SELECT id FROM pms) AND ca.status IN ('FINALIZADO','ABERTO') AND ci.quantidade > 0
+        AND ci.produto_id NOT IN (SELECT produto_id FROM pedido_mensal_itens WHERE pedido_mensal_id=ca.pedido_mensal_id)
+      GROUP BY ca.pedido_mensal_id
+    ), tot AS (
+      SELECT pm_id, COUNT(*) produtos, SUM(pedido) pedido, SUM(carregado) carregado, SUM(em_carregamento) em_carregamento,
+        SUM(GREATEST(0, pedido - carregado)) falta
+      FROM itens GROUP BY pm_id
+    )
+    SELECT pms.id, pms.cliente_id, pms.cliente,
+      COALESCE(t.produtos,0)::int produtos, COALESCE(t.pedido,0)::int total_pedido,
+      (COALESCE(t.carregado,0) + COALESCE(x.carregado,0))::int total_carregado,
+      (COALESCE(t.em_carregamento,0) + COALESCE(x.em_carregamento,0))::int total_em_carregamento,
+      COALESCE(t.falta,0)::int total_falta
+    FROM pms LEFT JOIN tot t ON t.pm_id=pms.id LEFT JOIN extras x ON x.pm_id=pms.id
+    ORDER BY pms.cliente, pms.id`, [mes]);
+  return { mes, pedidos: rows.map((r) => ({ id: r.id, cliente_id: r.cliente_id, cliente: r.cliente, mes, produtos: r.produtos,
+    total_pedido: r.total_pedido, total_carregado: r.total_carregado, total_em_carregamento: r.total_em_carregamento, total_falta: r.total_falta })) };
 }
 
 /** Lê planilha/CSV com Código + Quantidade (cabeçalhos repetidos e linhas de relatório são ignorados) */
@@ -139,6 +166,166 @@ export async function salvarPedidoMensal({ cliente_id, mes: mesStr, itens, obser
   });
 }
 
+// ---------------------------------------------------------------- PEDIDOS NO CARREGAMENTO (04/12/2026)
+// A expedição escolhe um ou mais pedidos do cliente (opcional). Cada peça bipada conta para o pedido mais antigo que ainda precisa
+// dela (carregamento_pedido_itens). Produto fora dos pedidos, ou acima do que eles pedem, só entra com a senha de liberação.
+const ORDEM_PEDIDOS = 'p.emissao NULLS LAST, p.numero';
+
+async function pedidosDoCaminhao(c, carregamento_id) {
+  return (await c.query(`SELECT p.id, p.numero, p.emissao FROM carregamento_pedidos cp JOIN pedidos p ON p.id=cp.pedido_id
+    WHERE cp.carregamento_id=$1 ORDER BY ${ORDEM_PEDIDOS}`, [carregamento_id])).rows;
+}
+
+/** Em cada pedido do caminhão: quanto ele pede deste produto (para o cliente do caminhão) e quanto já conta em caminhões não cancelados */
+async function saldoNosPedidos(c, ca, produto_id) {
+  return (await c.query(`SELECT p.id, p.numero,
+      (SELECT COALESCE(SUM(pi.qtd_pedida),0) FROM pedido_itens pi WHERE pi.pedido_id=p.id AND pi.produto_id=$2 AND pi.cliente_id=$3)::int pedida,
+      (SELECT COALESCE(SUM(a.quantidade),0) FROM carregamento_pedido_itens a JOIN carregamentos x ON x.id=a.carregamento_id
+        WHERE a.pedido_id=p.id AND a.produto_id=$2 AND x.status<>'CANCELADO')::int contado
+    FROM carregamento_pedidos cp JOIN pedidos p ON p.id=cp.pedido_id WHERE cp.carregamento_id=$1 ORDER BY ${ORDEM_PEDIDOS}`,
+  [ca.id, produto_id, ca.cliente_id])).rows.map((r) => ({ ...r, resta: Math.max(0, r.pedida - r.contado) }));
+}
+
+/** Conta `qtd` peças deste caminhão nos pedidos, do mais antigo para o mais novo, até onde cada um precisa. Devolve quantas couberam. */
+async function contarNosPedidos(c, ca, produto_id, qtd) {
+  let falta = qtd;
+  for (const s of await saldoNosPedidos(c, ca, produto_id)) {
+    if (falta <= 0) break;
+    const n = Math.min(falta, s.resta);
+    if (n <= 0) continue;
+    await c.query(`INSERT INTO carregamento_pedido_itens(carregamento_id,pedido_id,produto_id,quantidade) VALUES ($1,$2,$3,$4)
+      ON CONFLICT (carregamento_id,pedido_id,produto_id) DO UPDATE SET quantidade = carregamento_pedido_itens.quantidade + EXCLUDED.quantidade`, [ca.id, s.id, produto_id, n]);
+    falta -= n;
+  }
+  return qtd - falta;
+}
+
+/** Depois de tirar peças do caminhão: o que conta nos pedidos não passa do que ficou nele (sai primeiro o que passou do pedido, depois o pedido mais novo) */
+async function ajustarContagem(c, ca, produto_id) {
+  const noCaminhao = (await c.query('SELECT COALESCE(SUM(quantidade),0)::int n FROM carregamento_itens WHERE carregamento_id=$1 AND produto_id=$2', [ca.id, produto_id])).rows[0].n;
+  const contados = (await c.query(`SELECT a.pedido_id, a.quantidade FROM carregamento_pedido_itens a JOIN pedidos p ON p.id=a.pedido_id
+    WHERE a.carregamento_id=$1 AND a.produto_id=$2 ORDER BY p.emissao DESC NULLS FIRST, p.numero DESC`, [ca.id, produto_id])).rows;
+  let sobra = contados.reduce((s, r) => s + r.quantidade, 0) - noCaminhao;
+  for (const r of contados) {
+    if (sobra <= 0) break;
+    const n = Math.min(sobra, r.quantidade);
+    if (n === r.quantidade) await c.query('DELETE FROM carregamento_pedido_itens WHERE carregamento_id=$1 AND pedido_id=$2 AND produto_id=$3', [ca.id, r.pedido_id, produto_id]);
+    else await c.query('UPDATE carregamento_pedido_itens SET quantidade = quantidade - $4 WHERE carregamento_id=$1 AND pedido_id=$2 AND produto_id=$3', [ca.id, r.pedido_id, produto_id, n]);
+    sobra -= n;
+  }
+}
+
+/** Refaz a conta do caminhão inteiro nos pedidos dele (depois de trocar os pedidos) */
+async function recontarCaminhao(c, ca) {
+  await c.query('DELETE FROM carregamento_pedido_itens WHERE carregamento_id=$1', [ca.id]);
+  const itens = (await c.query('SELECT produto_id, quantidade FROM carregamento_itens WHERE carregamento_id=$1 AND quantidade>0 ORDER BY produto_id', [ca.id])).rows;
+  for (const it of itens) {
+    await travarProduto(c, it.produto_id); // a mesma trava da bipagem: dois caminhões no mesmo pedido não contam a mesma peça
+    await contarNosPedidos(c, ca, it.produto_id, it.quantidade);
+  }
+}
+
+async function validarPedidos(c, pedidoIds, cliente_id) {
+  const ids = [...new Set([].concat(pedidoIds || []).map((n) => parseInt(n, 10)).filter((n) => n > 0))];
+  if (!ids.length) return [];
+  const { rows } = await c.query(`SELECT p.id, p.numero, p.cancelado, EXISTS (SELECT 1 FROM pedido_itens pi WHERE pi.pedido_id=p.id AND pi.cliente_id=$1) do_cliente
+    FROM pedidos p WHERE p.id IN (${ids.map((_, i) => '$' + (i + 2)).join(',')})`, [cliente_id, ...ids]);
+  for (const pid of ids) {
+    const p = rows.find((x) => x.id === pid);
+    if (!p) falha('Pedido não encontrado.', { status: 404 });
+    if (p.cancelado) falha(`O pedido ${p.numero} está cancelado.`);
+    if (!p.do_cliente) falha(`O pedido ${p.numero} não tem produtos deste cliente.`);
+  }
+  return ids;
+}
+
+/** Pedidos do cliente para escolher no carregamento: quanto pedem dele, quanto já subiu em caminhões e quanto falta */
+export async function pedidosDoCliente(cliente_id, { incluir = [] } = {}) {
+  const { rows } = await q(`
+    WITH itens AS (
+      SELECT pi.pedido_id, pi.produto_id, SUM(pi.qtd_pedida)::int pedida FROM pedido_itens pi JOIN pedidos p ON p.id=pi.pedido_id
+      WHERE pi.cliente_id=$1 AND NOT p.cancelado GROUP BY pi.pedido_id, pi.produto_id
+    ), contado AS (
+      SELECT a.pedido_id, a.produto_id, SUM(a.quantidade)::int n FROM carregamento_pedido_itens a JOIN carregamentos x ON x.id=a.carregamento_id
+      WHERE x.status<>'CANCELADO' AND x.cliente_id=$1 GROUP BY a.pedido_id, a.produto_id
+    )
+    SELECT p.id, p.numero, p.emissao, COUNT(*)::int produtos, SUM(i.pedida)::int pedida,
+      SUM(LEAST(COALESCE(ct.n,0), i.pedida))::int carregado, SUM(GREATEST(i.pedida - COALESCE(ct.n,0), 0))::int falta
+    FROM itens i JOIN pedidos p ON p.id=i.pedido_id LEFT JOIN contado ct ON ct.pedido_id=i.pedido_id AND ct.produto_id=i.produto_id
+    GROUP BY p.id, p.numero, p.emissao ORDER BY ${ORDEM_PEDIDOS}`, [cliente_id]);
+  const extra = new Set([].concat(incluir).map(Number));
+  return rows.filter((r) => r.falta > 0 || extra.has(r.id));
+}
+
+/** Pedido digitado pelo número (como no sistema da fábrica, com ou sem os zeros da frente): o pedido e os clientes dele */
+export async function pedidoParaCarregar(numero) {
+  const n = String(numero || '').trim().toUpperCase();
+  if (!n) falha('Digite o número do pedido.');
+  const p = (await q(`SELECT id, numero, cancelado FROM pedidos
+    WHERE upper(numero)=$1 OR ltrim(upper(numero),'0')=ltrim($1,'0') OR id IN (SELECT pedido_id FROM pedido_itens WHERE upper(numero_origem)=$1)
+    ORDER BY (upper(numero)=$1) DESC, id DESC LIMIT 1`, [n])).rows[0];
+  if (!p) falha(`Pedido ${n} não encontrado. Ele já foi importado em "Importar pedidos"?`, { status: 404, codigo: 'PEDIDO_INEXISTENTE' });
+  if (p.cancelado) falha(`O pedido ${p.numero} está cancelado.`);
+  const clientes = (await q(`SELECT cl.id, cl.nome, cl.codigo, cl.status, SUM(pi.qtd_pedida)::int pedida FROM pedido_itens pi JOIN clientes cl ON cl.id=pi.cliente_id
+    WHERE pi.pedido_id=$1 GROUP BY cl.id, cl.nome, cl.codigo, cl.status ORDER BY cl.nome`, [p.id])).rows;
+  return { pedido: { id: p.id, numero: p.numero }, clientes };
+}
+
+/** Troca os pedidos de um caminhão aberto e refaz a conta do que já subiu */
+export async function definirPedidos(id, pedidoIds, usuario) {
+  return tx(async (c) => {
+    const ca = (await c.query('SELECT * FROM carregamentos WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!ca) falha('Carregamento não encontrado', { status: 404 });
+    if (ca.status !== 'ABERTO') falha('Este carregamento já foi encerrado.');
+    const ids = await validarPedidos(c, pedidoIds, ca.cliente_id);
+    await c.query('DELETE FROM carregamento_pedidos WHERE carregamento_id=$1', [id]);
+    for (const pid of ids) await c.query('INSERT INTO carregamento_pedidos(carregamento_id,pedido_id) VALUES ($1,$2)', [id, pid]);
+    await recontarCaminhao(c, ca);
+    const numeros = (await pedidosDoCaminhao(c, id)).map((p) => p.numero);
+    await c.query('INSERT INTO logs(usuario_id,acao,entidade,entidade_id,detalhes) VALUES ($1,$2,$3,$4,$5)', [usuario.id, 'CARREGAMENTO_PEDIDOS', 'carregamentos', id, JSON.stringify({ pedidos: numeros })]);
+    return { ok: true, pedidos: numeros };
+  });
+}
+
+// Senha de liberação: carregar produto fora do pedido ou acima dele. Começa com 9446 (pedido de 04/12/2026); a gestão pode trocar
+// (guardada com bcrypt em sistema_config). Errar 5 vezes em 5 minutos bloqueia aquele usuário por 5 minutos.
+const SENHA_PADRAO = '9446';
+const CHAVE_SENHA = 'senha_liberacao_carregamento';
+const TENTATIVAS = 5, JANELA_MS = 5 * 60e3;
+const tentativasSenha = new Map(); // usuario_id → { n, desde }
+
+async function senhaConfere(c, senha) {
+  const s = String(senha ?? '').trim();
+  if (!s) return false;
+  const r = (await c.query('SELECT valor FROM sistema_config WHERE chave=$1', [CHAVE_SENHA])).rows[0];
+  return r ? bcrypt.compare(s, r.valor) : s === SENHA_PADRAO;
+}
+
+async function conferirSenha(c, senha, usuario, opts) {
+  const t = tentativasSenha.get(usuario.id);
+  const recente = t && Date.now() - t.desde < JANELA_MS;
+  if (recente && t.n >= TENTATIVAS) erroLeitura('Muitas tentativas com a senha errada. Espere 5 minutos ou chame a gestão.', { ...opts, codigo: 'MUITAS_TENTATIVAS', status: 429 });
+  if (await senhaConfere(c, senha)) { tentativasSenha.delete(usuario.id); return; }
+  const digitou = !!String(senha ?? '').trim();
+  if (digitou) tentativasSenha.set(usuario.id, recente ? { n: t.n + 1, desde: t.desde } : { n: 1, desde: Date.now() });
+  erroLeitura(digitou ? 'Senha errada.' : 'Digite a senha para carregar mesmo assim.', { ...opts, codigo: 'SENHA_ERRADA', status: 409 });
+}
+
+export async function infoSenhaLiberacao() {
+  const r = (await q('SELECT atualizado_em FROM sistema_config WHERE chave=$1', [CHAVE_SENHA])).rows[0];
+  return { padrao: !r, atualizado_em: r?.atualizado_em || null };
+}
+
+export async function definirSenhaLiberacao(nova, usuario) {
+  const s = String(nova ?? '').trim();
+  if (!/^\d{4,8}$/.test(s)) falha('A senha deve ter de 4 a 8 números.');
+  await q(`INSERT INTO sistema_config(chave, valor, atualizado_em) VALUES ($1,$2,now())
+    ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor, atualizado_em=now()`, [CHAVE_SENHA, await bcrypt.hash(s, 10)]);
+  await q('INSERT INTO logs(usuario_id,acao,entidade,entidade_id,detalhes) VALUES ($1,$2,$3,$4,$5)', [usuario.id, 'SENHA_LIBERACAO_TROCADA', 'sistema_config', null, null]);
+  tentativasSenha.clear();
+  return { ok: true };
+}
+
 // ---------------------------------------------------------------- CARREGAMENTO
 export async function abrirCarregamento(body, usuario) {
   return tx(async (c) => {
@@ -146,9 +333,11 @@ export async function abrirCarregamento(body, usuario) {
     if (!cli) falha('Escolha o cliente.');
     const mes = normalizarMes(body.mes);
     const pm = (await c.query('SELECT id FROM pedidos_mensais WHERE cliente_id=$1 AND mes=$2', [cli.id, mes])).rows[0];
+    const pedidos = await validarPedidos(c, body.pedido_ids, cli.id);
     const { rows } = await c.query(`INSERT INTO carregamentos(cliente_id,pedido_mensal_id,placa,motorista,observacao,usuario_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
       [cli.id, pm?.id || null, (body.placa || '').trim().toUpperCase() || null, (body.motorista || '').trim() || null, (body.observacao || '').trim() || null, usuario.id]);
-    return rows[0];
+    for (const pid of pedidos) await c.query('INSERT INTO carregamento_pedidos(carregamento_id,pedido_id) VALUES ($1,$2)', [rows[0].id, pid]);
+    return { ...rows[0], pedido_ids: pedidos };
   });
 }
 
@@ -165,11 +354,30 @@ export async function detalheCarregamento(id) {
       COALESCE((SELECT quantidade FROM pedido_mensal_itens WHERE pedido_mensal_id=$2 AND produto_id=ci.produto_id),0)::int pedido_mes,
       COALESCE((SELECT SUM(x.quantidade) FROM carregamento_itens x JOIN carregamentos y ON y.id=x.carregamento_id
                 WHERE y.pedido_mensal_id=$2 AND y.status='FINALIZADO' AND y.id<>$1 AND x.produto_id=ci.produto_id),0)::int carregado_antes,
-      COALESCE((SELECT SUM(delta) FROM movimentacao_itens m WHERE m.produto_id=ci.produto_id AND m.cliente_id=$3 AND m.status='ESTOQUE'),0)::int em_estoque
+      COALESCE((SELECT SUM(delta) FROM movimentacao_itens m WHERE m.produto_id=ci.produto_id AND m.cliente_id=$3 AND m.status='ESTOQUE'),0)::int em_estoque,
+      COALESCE((SELECT e.impressas FROM carregamento_etiquetas e WHERE e.carregamento_id=ci.carregamento_id AND e.produto_id=ci.produto_id),0)::int etiquetas_impressas,
+      EXISTS (SELECT 1 FROM etiquetas_imagem ei WHERE ei.produto_id=ci.produto_id AND (ei.cliente_id IS NULL OR ei.cliente_id=$3)) tem_etiqueta,
+      COALESCE((SELECT SUM(a.quantidade) FROM carregamento_pedido_itens a WHERE a.carregamento_id=ci.carregamento_id AND a.produto_id=ci.produto_id),0)::int no_pedido
     FROM carregamento_itens ci JOIN produtos pr ON pr.id=ci.produto_id WHERE ci.carregamento_id=$1 AND ci.quantidade>0 ORDER BY pr.codigo`, [id, ca.pedido_mensal_id || 0, ca.cliente_id])).rows;
   const pendentes = ca.pedido_mensal_id ? (await progressoPedidoMensal({ query: q }, { id: ca.pedido_mensal_id, cliente_id: ca.cliente_id })) : null;
   const leituras = (await q(`SELECT l.id, l.criado_em, l.nivel, l.resultado, l.mensagem, l.codigo_lido FROM leituras l WHERE l.carregamento_id=$1 ORDER BY l.id DESC LIMIT 40`, [id])).rows;
-  return { ...ca, itens, total: itens.reduce((s, i) => s + i.quantidade, 0), pedido_mensal: pendentes, leituras };
+  const pedidos = await pedidosDoCaminhao({ query: q }, id);
+  // produtos dos pedidos do caminhão (para o cliente dele): pedido, o que conta neste caminhão, em outros e o que falta.
+  // O celular guarda esta lista para conferir pedido mesmo sem internet.
+  const pedido_itens = !pedidos.length ? [] : (await q(`
+    WITH itens AS (
+      SELECT pi.produto_id, SUM(pi.qtd_pedida)::int pedida FROM pedido_itens pi
+      WHERE pi.pedido_id IN (SELECT pedido_id FROM carregamento_pedidos WHERE carregamento_id=$1) AND pi.cliente_id=$2 GROUP BY pi.produto_id
+    ), contado AS (
+      SELECT a.produto_id, SUM(CASE WHEN a.carregamento_id=$1 THEN a.quantidade ELSE 0 END)::int neste,
+        SUM(CASE WHEN a.carregamento_id<>$1 THEN a.quantidade ELSE 0 END)::int outros
+      FROM carregamento_pedido_itens a JOIN carregamentos x ON x.id=a.carregamento_id
+      WHERE x.status<>'CANCELADO' AND a.pedido_id IN (SELECT pedido_id FROM carregamento_pedidos WHERE carregamento_id=$1) GROUP BY a.produto_id
+    )
+    SELECT i.produto_id, pr.codigo, pr.descricao, pr.unidade, i.pedida, COALESCE(ct.neste,0)::int neste, COALESCE(ct.outros,0)::int outros,
+      GREATEST(i.pedida - COALESCE(ct.neste,0) - COALESCE(ct.outros,0), 0)::int falta
+    FROM itens i JOIN produtos pr ON pr.id=i.produto_id LEFT JOIN contado ct ON ct.produto_id=i.produto_id ORDER BY pr.codigo`, [id, ca.cliente_id])).rows;
+  return { ...ca, itens, total: itens.reduce((s, i) => s + i.quantidade, 0), pedido_mensal: pendentes, pedidos, pedido_itens, leituras };
 }
 
 /** Bipagem no caminhão. confirmar: lista de alertas já aceitos pelo operador ('SEM_ESTOQUE', 'ACIMA_PEDIDO') */
@@ -208,9 +416,29 @@ export async function biparCarregamento(id, body, usuario) {
     await travarProduto(c, prod.id);
     const lk = { produto_id: prod.id };
     const ja = (await c.query('SELECT quantidade FROM carregamento_itens WHERE carregamento_id=$1 AND produto_id=$2', [id, prod.id])).rows[0]?.quantidade || 0;
-    // pedido mensal
+    // pedidos escolhidos para o caminhão: o produto tem que estar neles e ainda faltar. Senão, só com a senha de liberação.
+    const pedidosCa = await pedidosDoCaminhao(c, id);
+    let liberado = null, noPedido = null;
+    if (pedidosCa.length) {
+      const saldo = await saldoNosPedidos(c, ca, prod.id);
+      const pedida = saldo.reduce((s, x) => s + x.pedida, 0), resta = saldo.reduce((s, x) => s + x.resta, 0);
+      noPedido = { pedida, carregado: pedida - resta, resta, pedidos: saldo.filter((x) => x.pedida > 0).map((x) => x.numero) };
+      if (resta < qtd) {
+        const tipo = pedida ? 'ACIMA_DO_PEDIDO' : 'FORA_DO_PEDIDO';
+        const ja2 = pedida - resta;
+        const pergunta = pedida
+          ? `${prod.codigo}: o pedido ${noPedido.pedidos.join(', ')} é de ${pedida} e ${ja2 === 1 ? 'já foi carregada 1' : `já foram carregadas ${ja2}`}. Deseja carregar mesmo assim?`
+          : `${prod.codigo}: produto não está no pedido. Deseja carregar mesmo assim?`;
+        const opts = { nivel: 'ERRO', status: 409, leitura: lk, dados: { tipo, precisaSenha: true, ...noPedido, pedidos_caminhao: pedidosCa.map((p) => p.numero),
+          produto: { id: prod.id, codigo: prod.codigo, descricao: prod.descricao }, quantidade: qtd } };
+        if (!confirmados.has(tipo)) erroLeitura(pergunta, { ...opts, codigo: 'LIBERAR' });
+        await conferirSenha(c, body.senha_liberacao, usuario, opts);
+        liberado = { tipo, texto: pedida ? `Acima do pedido (${ja2 + qtd} de ${pedida}) — liberado com senha` : 'Fora do pedido — liberado com senha' };
+      }
+    }
+    // pedido mensal (só quando o caminhão não tem pedidos escolhidos)
     let acima = null;
-    if (ca.pedido_mensal_id) {
+    if (ca.pedido_mensal_id && !pedidosCa.length) {
       const meta = (await c.query('SELECT quantidade FROM pedido_mensal_itens WHERE pedido_mensal_id=$1 AND produto_id=$2', [ca.pedido_mensal_id, prod.id])).rows[0]?.quantidade || 0;
       const antes = (await c.query(`SELECT COALESCE(SUM(x.quantidade),0)::int n FROM carregamento_itens x JOIN carregamentos y ON y.id=x.carregamento_id
         WHERE y.pedido_mensal_id=$1 AND y.status='FINALIZADO' AND x.produto_id=$2`, [ca.pedido_mensal_id, prod.id])).rows[0].n;
@@ -235,14 +463,27 @@ export async function biparCarregamento(id, body, usuario) {
         [{ produto_id: prod.id, cliente_id: ca.cliente_id, localizacao_id: null, pedido_item_id: null, status: 'ESTOQUE', delta: falta }]);
       observacao = `Entrada automática de ${falta} un. (não havia entrada)`;
     }
-    observacao = [acima, observacao, vinculou && `Código de barras ${vinculou} ligado ao produto ${prod.codigo}`].filter(Boolean).join(' · ') || null;
+    const notas = [acima, observacao, vinculou && `Código de barras ${vinculou} ligado ao produto ${prod.codigo}`].filter(Boolean);
+    observacao = [liberado?.texto, ...notas].filter(Boolean).join(' · ') || null;
+    // com pedidos, a cor é a do pedido: verde se está no pedido (entrada automática e afins viram uma linha de aviso), amarelo se foi liberado com senha
+    const alerta = pedidosCa.length ? !!liberado : !!observacao;
     await c.query(`INSERT INTO carregamento_itens(carregamento_id,produto_id,quantidade) VALUES ($1,$2,$3)
       ON CONFLICT (carregamento_id,produto_id) DO UPDATE SET quantidade = carregamento_itens.quantidade + EXCLUDED.quantidade`, [id, prod.id, qtd]);
+    if (pedidosCa.length) {
+      const contou = await contarNosPedidos(c, ca, prod.id, qtd);
+      noPedido = { ...noPedido, carregado: noPedido.carregado + contou, resta: noPedido.resta - contou };
+    }
+    if (liberado) {
+      await c.query('INSERT INTO logs(usuario_id,acao,entidade,entidade_id,detalhes) VALUES ($1,$2,$3,$4,$5)', [usuario.id, 'CARREGADO_COM_SENHA', 'carregamentos', id,
+        JSON.stringify({ tipo: liberado.tipo, produto: prod.codigo, quantidade: qtd, pedidos: pedidosCa.map((p) => p.numero) })]);
+    }
     const total = (await c.query('SELECT COALESCE(SUM(quantidade),0)::int n FROM carregamento_itens WHERE carregamento_id=$1', [id])).rows[0].n;
     const lidoEm = body.lido_em && !Number.isNaN(Date.parse(body.lido_em)) ? new Date(body.lido_em) : null;
     const offline = lidoEm ? ` · lido sem internet em ${lidoEm.toLocaleString('pt-BR', { timeZone: process.env.TZ_EMPRESA || 'America/Sao_Paulo' })}` : '';
-    await registrarLeitura(c, { ...base, ...lk, resultado: observacao ? 'CARREGADO_COM_ALERTA' : 'OK', nivel: observacao ? 'ALERTA' : 'SUCESSO', mensagem: (observacao || `+${qtd} (${ja + qtd} no caminhão)`) + offline });
-    const resposta = { nivel: observacao ? 'ALERTA' : 'SUCESSO', mensagem: observacao || 'CARREGADO', produto: { codigo: prod.codigo, descricao: prod.descricao }, quantidade: qtd, no_caminhao: ja + qtd, total };
+    await registrarLeitura(c, { ...base, ...lk, quantidade: qtd, resultado: alerta ? 'CARREGADO_COM_ALERTA' : 'OK', nivel: alerta ? 'ALERTA' : 'SUCESSO', mensagem: (observacao || `+${qtd} (${ja + qtd} no caminhão)`) + offline });
+    const resposta = { nivel: alerta ? 'ALERTA' : 'SUCESSO', mensagem: pedidosCa.length ? (liberado?.texto || 'CARREGADO') : (observacao || 'CARREGADO'),
+      aviso: pedidosCa.length && notas.length ? notas.join(' · ') : null,
+      produto: { id: prod.id, codigo: prod.codigo, descricao: prod.descricao }, quantidade: qtd, no_caminhao: ja + qtd, total, pedido: noPedido, liberado: liberado?.tipo || null };
     if (chave) await c.query('INSERT INTO envios_aparelho(chave,carregamento_id,usuario_id,resposta,lido_em) VALUES ($1,$2,$3,$4,$5)', [chave, id, usuario.id, resposta, lidoEm]);
     return resposta;
   });
@@ -255,9 +496,32 @@ export async function retirarDoCarregamento(id, produto_id, quantidade, usuario)
     if (!ca || ca.status !== 'ABERTO') falha('Carregamento não está aberto.');
     const it = (await c.query('SELECT * FROM carregamento_itens WHERE carregamento_id=$1 AND produto_id=$2', [id, produto_id])).rows[0];
     if (!it || it.quantidade < n) falha('Não há essa quantidade no caminhão.');
+    await travarProduto(c, produto_id);
     await c.query('UPDATE carregamento_itens SET quantidade=quantidade-$3 WHERE carregamento_id=$1 AND produto_id=$2', [id, produto_id, n]);
-    await registrarLeitura(c, { operacao: 'CARREGAMENTO', codigo_lido: '-', resultado: 'RETIRADO', nivel: 'ALERTA', mensagem: `Retirado ${n} un. do caminhão`, usuario_id: usuario.id, produto_id, cliente_id: ca.cliente_id, carregamento_id: id });
-    return { ok: true };
+    await ajustarContagem(c, ca, produto_id);
+    // Se a peça tinha entrado sozinha no estoque ao ser bipada (não havia entrada) e agora saiu do caminhão,
+    // a entrada automática que sobrou é desfeita — senão o estoque ficaria com uma peça que não existe.
+    const auto = (await c.query(`SELECT COALESCE(SUM(mi.delta),0)::int n FROM movimentacoes m JOIN movimentacao_itens mi ON mi.movimentacao_id=m.id
+      WHERE m.carregamento_id=$1 AND m.tipo IN ('ENTRADA','AJUSTE') AND mi.produto_id=$2 AND mi.cliente_id=$3 AND mi.status='ESTOQUE'
+        AND mi.localizacao_id IS NULL AND mi.pedido_item_id IS NULL`, [id, produto_id, ca.cliente_id])).rows[0].n;
+    let estorno = 0;
+    if (auto > 0) {
+      const restante = it.quantidade - n;                                  // peças que continuam no caminhão
+      const real = (await estoqueCliente(c, produto_id, ca.cliente_id)) - auto; // estoque que não veio de entrada automática
+      const bucket = (await c.query(`SELECT COALESCE(SUM(delta),0)::int n FROM movimentacao_itens WHERE produto_id=$1 AND cliente_id=$2
+        AND status='ESTOQUE' AND localizacao_id IS NULL AND pedido_item_id IS NULL`, [produto_id, ca.cliente_id])).rows[0].n;
+      estorno = Math.min(auto - Math.max(0, restante - real), bucket);
+      if (estorno > 0) {
+        const motivo = `Estorno da entrada automática: ${estorno} un. retirada(s) do caminhão Nº ${String(id).padStart(5, '0')}`;
+        const movId = await criarMov(c, { tipo: 'AJUSTE', usuario_id: usuario.id, carregamento_id: id, observacao: motivo },
+          [{ produto_id, cliente_id: ca.cliente_id, localizacao_id: null, pedido_item_id: null, status: 'ESTOQUE', delta: -estorno }]);
+        await c.query(`INSERT INTO ajustes(movimentacao_id,produto_id,cliente_id,pedido_item_id,quantidade_anterior,ajuste,quantidade_final,motivo,usuario_id)
+          VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8)`, [movId, produto_id, ca.cliente_id, bucket, -estorno, bucket - estorno, motivo, usuario.id]);
+      } else estorno = 0;
+    }
+    await registrarLeitura(c, { operacao: 'CARREGAMENTO', codigo_lido: '-', resultado: 'RETIRADO', nivel: 'ALERTA',
+      mensagem: `Retirado ${n} un. do caminhão` + (estorno ? ` · entrada automática de ${estorno} un. desfeita` : ''), usuario_id: usuario.id, produto_id, cliente_id: ca.cliente_id, carregamento_id: id });
+    return { ok: true, estorno_entrada: estorno };
   });
 }
 
@@ -296,15 +560,18 @@ export async function cancelarCarregamento(id, usuario) {
   return { ok: true };
 }
 
-export async function listarCarregamentos({ status, cliente_id, de, ate } = {}) {
+export async function listarCarregamentos({ status, cliente_id, de, ate, hoje } = {}) {
   const w = [`ca.status <> 'CANCELADO'`], p = [];
+  // hoje=1 (tela inicial): só os caminhões em andamento e os finalizados hoje, sem baixar o histórico a cada atualização
+  if (hoje) w.push(`(ca.status='ABERTO' OR (ca.finalizado_em AT TIME ZONE '${TZ}')::date = (now() AT TIME ZONE '${TZ}')::date)`);
   if (status) { p.push(status); w.push(`ca.status=$${p.length}`); }
   if (cliente_id) { p.push(+cliente_id); w.push(`ca.cliente_id=$${p.length}`); }
   if (de && /^\d{4}-\d{2}-\d{2}$/.test(de)) { p.push(de); w.push(`(ca.criado_em AT TIME ZONE '${TZ}')::date >= $${p.length}::date`); }
   if (ate && /^\d{4}-\d{2}-\d{2}$/.test(ate)) { p.push(ate); w.push(`(ca.criado_em AT TIME ZONE '${TZ}')::date <= $${p.length}::date`); }
   return (await q(`SELECT ca.id, ca.status, ca.placa, ca.motorista, ca.criado_em, ca.finalizado_em, cl.nome cliente, ca.cliente_id, u.nome usuario,
       COALESCE((SELECT SUM(quantidade) FROM carregamento_itens WHERE carregamento_id=ca.id),0)::int pecas,
-      (SELECT COUNT(*) FROM carregamento_itens WHERE carregamento_id=ca.id AND quantidade>0)::int produtos
+      (SELECT COUNT(*) FROM carregamento_itens WHERE carregamento_id=ca.id AND quantidade>0)::int produtos,
+      (SELECT string_agg(p.numero, ', ' ORDER BY p.numero) FROM carregamento_pedidos cp JOIN pedidos p ON p.id=cp.pedido_id WHERE cp.carregamento_id=ca.id) pedidos
     FROM carregamentos ca JOIN clientes cl ON cl.id=ca.cliente_id JOIN usuarios u ON u.id=ca.usuario_id
     WHERE ${w.join(' AND ')} ORDER BY (ca.status='ABERTO') DESC, ca.id DESC LIMIT 200`, p)).rows;
 }
@@ -337,7 +604,9 @@ export async function romaneioPdf(id) {
   };
   campo('Cliente', ca.cliente, 40, W * 0.55); campo('Data do carregamento', fmt(ca.finalizado_em || ca.criado_em), 40 + W * 0.58, W * 0.42);
   y += 36;
-  campo('Placa', ca.placa, 40, W * 0.25); campo('Motorista', ca.motorista, 40 + W * 0.27, W * 0.3); campo('Pedido do mês', mesNome(ca.mes) || 'sem pedido mensal', 40 + W * 0.58, W * 0.42);
+  campo('Placa', ca.placa, 40, W * 0.25); campo('Motorista', ca.motorista, 40 + W * 0.27, W * 0.3);
+  if (ca.pedidos.length) campo(ca.pedidos.length === 1 ? 'Pedido' : 'Pedidos', ca.pedidos.map((p) => p.numero).join(', '), 40 + W * 0.58, W * 0.42);
+  else campo('Pedido do mês', mesNome(ca.mes) || 'sem pedido mensal', 40 + W * 0.58, W * 0.42);
   y += 36;
   campo('Responsável', ca.finalizado_por_nome || ca.usuario, 40, W * 0.55); campo('Observação', ca.observacao, 40 + W * 0.58, W * 0.42);
   y += 44;
@@ -365,7 +634,14 @@ export async function romaneioPdf(id) {
   doc.moveTo(40, y).lineTo(40 + W, y).strokeColor('#0f4c81').lineWidth(1.5).stroke();
   y += 8;
   doc.font('Helvetica-Bold').fontSize(12).fillColor('#111').text(`TOTAL: ${ca.total} peças · ${ca.itens.length} produto(s)`, 40, y, { width: W, align: 'right' });
-  y += 50;
+  y += 24;
+  const fora = ca.pedidos.length ? ca.itens.filter((it) => it.quantidade > it.no_pedido) : [];
+  if (fora.length) {
+    const txt = 'Fora do pedido ou acima dele (liberado com senha): ' + fora.map((it) => `${it.codigo} × ${it.quantidade - it.no_pedido}`).join(' · ');
+    doc.font('Helvetica').fontSize(9).fillColor('#a94400').text(txt, 40, y, { width: W });
+    y += doc.heightOfString(txt, { width: W }) + 6;
+  }
+  y += 26;
   if (y > doc.page.height - 110) { doc.addPage(); y = 80; }
   const ass = (rot, x) => { doc.moveTo(x, y).lineTo(x + W * 0.42, y).strokeColor('#999').lineWidth(0.8).stroke(); doc.font('Helvetica').fontSize(9).fillColor('#555').text(rot, x, y + 4, { width: W * 0.42, align: 'center' }); };
   ass('Conferente / Expedição', 40); ass('Motorista', 40 + W * 0.58);

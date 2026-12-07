@@ -1,4 +1,7 @@
-import { q, tx } from '../db.js';
+import { q, tx, pool } from '../db.js';
+import { exportarBanco } from '../services/exportacao.js';
+import * as EI from '../services/etiquetasImagem.js';
+import * as EST from '../services/estacaoEtiquetas.js';
 import { falha } from '../erros.js';
 import { exigir, exigirAlgum, autenticar, hashSenha, log, PERFIS, pode, PERMISSOES } from '../auth.js';
 import * as E from '../services/estoque.js';
@@ -7,6 +10,10 @@ import * as I from '../services/importacao.js';
 import { normalizar } from '../services/importacao.js';
 import { lerCatalogo, aplicarCatalogo } from '../services/catalogo.js';
 import * as K from '../services/carregamentos.js';
+import * as T from '../services/etiquetas.js';
+import * as RT from '../services/rotas.js';
+import * as RS from '../services/rastreamento.js';
+import * as G from '../services/geo.js';
 
 const int = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
 
@@ -20,6 +27,16 @@ export default async function api(app) {
     return { token, usuario: { id: u.id, nome: u.nome, perfil: u.perfil, login: u.login } };
   });
 
+  // ------------------------------------------------ posições que chegam de fora, sem login (chave secreta no endereço):
+  // app gratuito Traccar Client no celular do motorista (protocolo OsmAnd) ou rastreador/plataforma que envia para outro sistema
+  app.register(async (externo) => {
+    externo.addContentTypeParser?.('application/x-www-form-urlencoded', { parseAs: 'string' }, (req, corpo, pronto) => pronto(null, Object.fromEntries(new URLSearchParams(corpo))));
+    externo.addContentTypeParser?.('*', { parseAs: 'string' }, (req, corpo, pronto) => pronto(null, corpo));
+    const entrada = async (req) => RS.entradaExterna(req.params.chave, req.query || {}, req.body ?? {});
+    externo.get('/rastreamento/entrada/:chave', entrada);
+    externo.post('/rastreamento/entrada/:chave', entrada);
+  });
+
   app.register(async (priv) => {
     priv.addHook('onRequest', async (req) => {
       try { await req.jwtVerify(); } catch { falha('Sessão expirada. Faça login novamente.', { status: 401, codigo: 'NAO_AUTENTICADO' }); }
@@ -28,6 +45,12 @@ export default async function api(app) {
       req.user = u;
     });
     const P = (perm) => ({ preHandler: exigir(perm) });
+    // Catálogo para os aparelhos (~0,5 MB): fica na memória por 30 min para não reler o banco a cada celular que abre o app.
+    // Qualquer alteração de produto (importar catálogo, cadastro, etiqueta ligada a um produto) limpa a cópia.
+    let catalogoCache = null;
+    priv.addHook('onResponse', async (req, reply) => {
+      if (catalogoCache && req.method !== 'GET' && reply.statusCode < 400 && (req.url.includes('/produtos') || req.body?.produto_codigo)) catalogoCache = null;
+    });
 
     priv.get('/me', async (req) => ({ usuario: req.user, permissoes: Object.fromEntries(Object.keys(PERMISSOES).map((k) => [k, pode(req.user.perfil, k)])), base_versao: (await q(`SELECT valor FROM sistema_config WHERE chave='base_versao'`).catch(() => ({ rows: [] }))).rows[0]?.valor || null }));
 
@@ -138,13 +161,8 @@ export default async function api(app) {
     priv.post('/clientes/:id/transferir', P('cadastros'), async (req) => E.transferirRua({ cliente_id: int(req.params.id), localizacao_origem_id: int(req.body?.localizacao_origem_id) }, req.user));
 
     // ------------------------------------------------ produtos
-    priv.get('/produtos', async (req) => {
-      const b = req.query.busca;
-      const { rows } = await q(`SELECT p.*, COALESCE((SELECT SUM(qtd) FROM v_saldos s WHERE s.produto_id=p.id AND s.status<>'EXPEDIDO'),0)::int unidades,
-          (SELECT json_agg(pc.codigo ORDER BY pc.codigo) FROM produto_codigos pc WHERE pc.produto_id=p.id) codigos_adicionais
-        FROM produtos p ${b ? 'WHERE p.codigo ILIKE $1 OR p.descricao ILIKE $1 OR p.codigo_barras ILIKE $1 OR p.codigo_laboratorio ILIKE $1 OR EXISTS (SELECT 1 FROM produto_codigos pc WHERE pc.produto_id=p.id AND pc.codigo ILIKE $1)' : ''} ORDER BY p.codigo LIMIT 300`, b ? [`%${b}%`] : []);
-      return rows;
-    });
+    // pesquisa de produto: palavras em qualquer ordem, sem diferença de acento (até 300; `limite` menor para listas curtas)
+    priv.get('/produtos', async (req) => C.pesquisarProdutos({ busca: req.query.busca, limite: req.query.limite }));
     // códigos de barras de outro sistema ligados a um produto
     const vincularCodigo = async (c, produto_id, codigoBruto, origem, usuario_id) => {
       const codigo = String(codigoBruto || '').trim().toUpperCase();
@@ -236,15 +254,17 @@ export default async function api(app) {
     });
 
     // ------------------------------------------------ consulta rápida
-    priv.get('/consulta/:codigo', P('consulta'), async (req) => C.consultarCodigo(req.params.codigo));
+    priv.get('/consulta/:codigo', P('consulta'), async (req) => C.consultarCodigo(req.params.codigo, { tipo: req.query?.tipo }));
 
     // ------------------------------------------------ entrada
     priv.post('/entrada', P('entrada'), async (req) => E.registrarEntrada(req.body || {}, req.user));
+    priv.post('/entrada/:id/desfazer', P('entrada'), async (req) => E.desfazerEntrada(int(req.params.id), req.user));
     priv.get('/entrada/recentes', P('entrada'), async (req) => (await q(`
-      SELECT m.id, m.criado_em, m.observacao, pr.codigo, pr.descricao, cl.nome cliente, l.codigo rua, mi.delta qtd, mi.excedente, pd.numero pedido
+      SELECT m.id, m.criado_em, m.observacao, pr.codigo, pr.descricao, cl.nome cliente, l.codigo rua, mi.delta qtd, mi.excedente, pd.numero pedido,
+        m.carregamento_id, EXISTS (SELECT 1 FROM movimentacoes x WHERE x.tipo='AJUSTE' AND x.observacao LIKE 'Entrada #' || m.id || ' desfeita%') desfeita
       FROM movimentacoes m JOIN movimentacao_itens mi ON mi.movimentacao_id=m.id JOIN produtos pr ON pr.id=mi.produto_id JOIN clientes cl ON cl.id=mi.cliente_id
       LEFT JOIN localizacoes l ON l.id=mi.localizacao_id LEFT JOIN pedido_itens pi ON pi.id=mi.pedido_item_id LEFT JOIN pedidos pd ON pd.id=pi.pedido_id
-      WHERE m.tipo='ENTRADA' AND m.usuario_id=$1 ORDER BY m.id DESC LIMIT 20`, [req.user.id])).rows);
+      WHERE m.tipo='ENTRADA' AND m.usuario_id=$1 AND m.carregamento_id IS NULL ORDER BY m.id DESC LIMIT 20`, [req.user.id])).rows);
 
     // ------------------------------------------------ pedidos
     priv.get('/pedidos', async (req) => C.listarPedidos(req.query));
@@ -315,12 +335,39 @@ export default async function api(app) {
     priv.post('/pedidos-mensais', P('gestao'), async (req) => K.salvarPedidoMensal({ ...req.body, cliente_id: int(req.body?.cliente_id) }, req.user));
 
     // ------------------------------------------------ carregamento de caminhão
+    // Etiquetas da térmica, exatamente como foram desenhadas: .prn do ZebraDesigner (ZPL) ou PNG vindo de PDF/imagem
+    // estação de etiquetas: o computador da impressora imprime as peças bipadas nos celulares
+    // etiquetas dos caminhões: lista do que falta imprimir, reserva antes de imprimir e devolução do que não saiu
+    priv.get('/estacao-etiquetas/pendentes', P('etiquetas'), async (req) => EST.pendentes(req.query || {}));
+    priv.post('/estacao-etiquetas/reservar', P('etiquetas'), async (req) => EST.reservar(req.body || {}, req.user));
+    priv.post('/estacao-etiquetas/devolver', P('etiquetas'), async (req) => EST.devolver(req.body || {}));
+    priv.get('/estacao-etiquetas/estado', async () => EST.estado());
+    priv.post('/estacao-etiquetas/ligar', P('etiquetas'), async (req) => EST.ligar(req.body || {}));
+    priv.post('/estacao-etiquetas/desligar', P('etiquetas'), async (req) => EST.desligar(req.body || {}));
+    priv.get('/etiquetas-imagem', async (req) => EI.listar({ para: req.query?.para }));
+    // produtos que saíram nos carregamentos e ainda não têm etiqueta (os que mais saem primeiro) — antes das rotas com :id
+    priv.get('/etiquetas-imagem/faltando', { preHandler: exigirAlgum(['cadastros', 'saida']) }, async (req) => EI.faltando({ dias: req.query?.dias }));
+    priv.get('/etiquetas-imagem/:id/sugestoes', { preHandler: exigirAlgum(['cadastros', 'saida']) }, async (req) => EI.sugestoes(int(req.params.id)));
+    priv.get('/etiquetas-imagem/:id/imagem', async (req, reply) => {
+      const { formato, bytes } = await EI.imagem(int(req.params.id));
+      // cada arquivo enviado nunca muda (para trocar, envia outro): o aparelho guarda no cache
+      reply.type(formato === 'PRN' ? 'application/octet-stream' : 'image/png').header('cache-control', 'private, max-age=31536000, immutable');
+      return reply.send(bytes);
+    });
+    // quem carrega o caminhão também envia a etiqueta do produto que bipou e estava sem (aviso do Carregamento)
+    priv.post('/etiquetas-imagem', { preHandler: exigirAlgum(['cadastros', 'saida']), bodyLimit: 8 * 1024 * 1024 }, async (req) => EI.enviar(req.body || {}, req.user));
+    // ligar ao produto: também pelo operador do carregamento, na hora em que bipa um produto sem etiqueta
+    priv.put('/etiquetas-imagem/:id', { preHandler: exigirAlgum(['cadastros', 'saida']) }, async (req) => EI.ligar(int(req.params.id), req.body || {}, req.user));
+    priv.post('/etiquetas-imagem/:id/excluir', P('cadastros'), async (req) => EI.excluir(int(req.params.id), req.user));
     // cópia do catálogo para o aparelho mostrar código e descrição mesmo sem internet
     priv.get('/produtos/offline', async () => {
+      if (catalogoCache && Date.now() - catalogoCache.em < 30 * 60e3) return catalogoCache.dados;
       const { rows } = await q(`SELECT p.codigo, p.descricao, NULLIF(p.codigo_barras, p.codigo) barras,
         COALESCE((SELECT array_agg(pc.codigo) FROM produto_codigos pc WHERE pc.produto_id=p.id), '{}') extras
         FROM produtos p WHERE p.ativo IS NOT FALSE ORDER BY p.codigo`);
-      return { gerado_em: new Date().toISOString(), itens: rows.map((r) => [r.codigo, r.descricao, [r.barras, ...r.extras].filter(Boolean)]) };
+      const dados = { gerado_em: new Date().toISOString(), itens: rows.map((r) => [r.codigo, r.descricao, [r.barras, ...r.extras].filter(Boolean)]) };
+      catalogoCache = { em: Date.now(), dados };
+      return dados;
     });
     priv.get('/produtos/identificar/:codigo', async (req) => {
       const p = await E.acharProduto({ query: q }, req.params.codigo);
@@ -329,11 +376,20 @@ export default async function api(app) {
     });
     priv.get('/carregamentos', P('saida'), async (req) => K.listarCarregamentos(req.query));
     priv.post('/carregamentos', P('saida'), async (req) => K.abrirCarregamento({ ...req.body, cliente_id: int(req.body?.cliente_id) }, req.user));
+    // carregamento por pedido (04/12/2026): pedidos do cliente para escolher, pedido pelo número, trocar os pedidos do caminhão
+    priv.get('/carregamentos/pedidos-do-cliente/:cliente_id', P('saida'), async (req) =>
+      K.pedidosDoCliente(int(req.params.cliente_id), { incluir: String(req.query.incluir || '').split(',').map((x) => int(x)).filter(Boolean) }));
+    priv.get('/carregamentos/pedido-por-numero/:numero', P('saida'), async (req) => K.pedidoParaCarregar(req.params.numero));
     priv.get('/carregamentos/:id', P('saida'), async (req) => K.detalheCarregamento(int(req.params.id)));
+    priv.post('/carregamentos/:id/pedidos', P('saida'), async (req) => K.definirPedidos(int(req.params.id), req.body?.pedido_ids || [], req.user));
+    // senha de liberação (carregar fora do pedido): a gestão vê se ainda é a padrão e troca
+    priv.get('/senha-liberacao', P('gestao'), async () => K.infoSenhaLiberacao());
+    priv.post('/senha-liberacao', P('gestao'), async (req) => K.definirSenhaLiberacao(req.body?.senha, req.user));
     priv.post('/carregamentos/:id/bipar', P('saida'), async (req) => K.biparCarregamento(int(req.params.id), req.body || {}, req.user));
     priv.post('/carregamentos/:id/retirar', P('saida'), async (req) => K.retirarDoCarregamento(int(req.params.id), int(req.body?.produto_id), req.body?.quantidade, req.user));
     priv.post('/carregamentos/:id/finalizar', P('saida'), async (req) => K.finalizarCarregamento(int(req.params.id), req.user));
     priv.post('/carregamentos/:id/cancelar', P('saida'), async (req) => K.cancelarCarregamento(int(req.params.id), req.user));
+    // celular: "imprimir as etiquetas deste caminhão" (a Estação de etiquetas ligada recebe o aviso em tempo real e imprime)
     priv.get('/carregamentos/:id/pdf', async (req, reply) => {
       const pdf = await K.romaneioPdf(int(req.params.id));
       reply.header('content-type', 'application/pdf').header('content-disposition', `attachment; filename="romaneio-${String(req.params.id).padStart(5, '0')}.pdf"`);
@@ -341,7 +397,66 @@ export default async function api(app) {
     });
 
     // ------------------------------------------------ gestão
+    // ------------------------------------------------ etiqueta do produto (impressora térmica, impressa sozinha ao bipar no Carregamento)
+    priv.get('/etiquetas-produto', async (req) => T.listarEtiquetas(req.query));
+    priv.get('/etiquetas-produto/offline', async () => T.etiquetasOffline());
+    priv.get('/etiquetas-produto/pendentes', P('cadastros'), async () => T.etiquetasPendentes());
+    priv.post('/etiquetas-produto', P('cadastros'), async (req) => T.salvarEtiqueta(req.body || {}, req.user));
+    priv.post('/etiquetas-produto/:id/excluir', P('cadastros'), async (req) => T.excluirEtiqueta(int(req.params.id), req.user));
+    // planilha (.xlsx ou .csv) com as colunas Código e GTIN; Descrição e Volume são opcionais
+    priv.post('/etiquetas-produto/importar', P('cadastros'), async (req) => {
+      const f = await req.file();
+      if (!f) falha('Envie a planilha.');
+      const lido = await T.lerPlanilhaGtin(await f.toBuffer(), f.filename);
+      return T.importarEtiquetas(lido, req.user, f.filename);
+    });
+
+    // ------------------------------------------------ rotas de entrega (mapa, km, tempo, ordem, pedágio, diesel) e frota
+    // (rotas fixas antes das que têm :id — a versão de teste no navegador confere na ordem em que foram registradas)
+    const R_ROTAS = P('rotas');
+    priv.get('/geo/cep/:cep', { preHandler: exigirAlgum(['rotas', 'cadastros']) }, async (req) => G.buscarCep(req.params.cep));
+    priv.get('/geo/endereco', { preHandler: exigirAlgum(['rotas', 'cadastros']) }, async (req) => G.procurarEndereco(req.query || {}));
+    priv.get('/geo/onde', { preHandler: exigirAlgum(['rotas', 'rastreamento']) }, async (req) => G.ondeFica(req.query?.lat, req.query?.lon));
+    priv.post('/geo/link', { preHandler: exigirAlgum(['rotas', 'rastreamento', 'cadastros']) }, async (req) => {
+      const c = await G.coordenadaDoLink(req.body?.texto);
+      if (!c) falha('Não achei a localização nesse texto. Cole o link do Google Maps do lugar (ou a latitude e longitude).', { codigo: 'SEM_COORDENADA' });
+      return c;
+    });
+    priv.get('/rotas/config', { preHandler: exigirAlgum(['rotas', 'rastreamento', 'motorista', 'cadastros']) }, async () => RT.lerConfig());
+    priv.put('/rotas/config', P('cadastros'), async (req) => RT.salvarConfig(req.body || {}, req.user));
+    priv.get('/veiculos', { preHandler: exigirAlgum(['rotas', 'rastreamento', 'motorista', 'cadastros']) }, async (req) => RT.listarVeiculos({ todos: req.query?.todos === '1' }));
+    priv.post('/veiculos', P('cadastros'), async (req) => RT.salvarVeiculo(null, req.body || {}, req.user));
+    priv.put('/veiculos/:id', P('cadastros'), async (req) => RT.salvarVeiculo(int(req.params.id), req.body || {}, req.user));
+    priv.get('/rotas/clientes', R_ROTAS, async () => RT.listarEnderecos());
+    priv.put('/rotas/clientes/:id', R_ROTAS, async (req) => RT.salvarEndereco(int(req.params.id), req.body || {}, req.user));
+    priv.get('/rotas/carregamentos', R_ROTAS, async (req) => RT.carregamentosDoDia(req.query?.data));
+    priv.post('/rotas/calcular', R_ROTAS, async (req) => RT.calcularRota(req.body || {}));
+    priv.get('/rotas/hoje', { preHandler: exigirAlgum(['motorista', 'rotas']) }, async (req) => ({ rota: await RT.rotaDoDia(int(req.query?.veiculo_id), req.query?.data) }));
+    priv.get('/pedagios', R_ROTAS, async () => RT.listarPracas());
+    priv.put('/pedagios', R_ROTAS, async (req) => RT.salvarPraca(req.body || {}, req.user));
+    priv.get('/rotas', R_ROTAS, async (req) => RT.listarRotas(req.query || {}));
+    priv.post('/rotas', R_ROTAS, async (req) => RT.salvarRota(req.body || {}, req.user));
+    priv.get('/rotas/:id', { preHandler: exigirAlgum(['rotas', 'motorista']) }, async (req) => RT.rota(int(req.params.id)));
+    priv.post('/rotas/:id/excluir', R_ROTAS, async (req) => RT.excluirRota(int(req.params.id), req.user));
+    // navegação no app (Minha viagem): caminho com as manobras da posição do motorista até as entregas que faltam
+    priv.post('/rotas/:id/navegacao', { preHandler: exigirAlgum(['motorista', 'rotas']) }, async (req) => RT.navegacao(req.params.id, req.body || {}, req.user));
+    // rastreamento da frota
+    priv.get('/rastreamento/frota', P('rastreamento'), async () => RS.frota());
+    priv.get('/rastreamento/trajeto', P('rastreamento'), async (req) => RS.trajeto(int(req.query?.veiculo_id), req.query?.data));
+    priv.post('/rastreamento/posicoes', P('motorista'), async (req) => RS.posicoesDoCelular(req.body || {}, req.user));
+    priv.post('/rastreamento/colar', P('rastreamento'), async (req) => RS.colarLocalizacao(req.body || {}, req.user));
+    priv.post('/rastreamento/entregas', P('motorista'), async (req) => RS.registrarEntrega(req.body || {}, req.user));
+    priv.get('/rastreamento/conexao', P('cadastros'), async () => ({ chave: await RS.chaveDeEntrada() }));
+    priv.post('/rastreamento/conexao/trocar', P('cadastros'), async (req) => ({ chave: await RS.trocarChave(req.user) }));
+
     priv.get('/dashboard', async () => C.dashboard());
+    // Mudança de servidor: cópia completa do banco para o servidor novo puxar pela internet (só administrador).
+    // Usada quando o banco antigo não aceita acesso de fora (ex.: plano grátis da Railway). Ver services/copiaBanco.js.
+    priv.get('/migracao/exportar', P('usuarios'), async (req) => {
+      const dump = await exportarBanco(pool);
+      await log(req.user.id, 'BANCO_EXPORTADO', 'sistema', null, { motivo: 'mudança de servidor', tabelas: Object.keys(dump.tabelas).length }).catch(() => {});
+      return dump;
+    });
     priv.get('/relatorios/:tipo', P('gestao'), async (req) => C.relatorio(req.params.tipo, req.query));
     priv.get('/rastreio', P('gestao'), async (req) => C.rastreio(req.query));
     priv.get('/logs', P('usuarios'), async () => (await q(`SELECT l.*, u.nome usuario FROM logs l LEFT JOIN usuarios u ON u.id=l.usuario_id ORDER BY l.id DESC LIMIT 500`)).rows);
